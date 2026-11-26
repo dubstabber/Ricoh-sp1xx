@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Import Ricoh's halftone screens from your copy of the Windows driver.
+
+The open-source filter generates its own screens. If you have Ricoh's
+SP 100/110/112 Windows GDI driver (e.g. r74516xx.exe, unpacked), this copies
+the PHOTO/TEXT/OFF screens out of rxeg2io.dll so the filter can use them when
+the "Use imported Ricoh screens" option is enabled.
+
+Usage: ricoh-sp1xx-import-halftones DRIVER_DIR_OR_RXEG2IO [DEST]
+       DEST defaults to /usr/share/ricoh-sp1xx/halftones (needs root).
+"""
+import os
+import struct
+import sys
+
+DEFAULT_DEST = "/usr/share/ricoh-sp1xx/halftones"
+SZDD = b"SZDD\x88\xf0\x27\x33"
+
+
+def szdd_expand(data):
+    size = struct.unpack_from("<I", data, 10)[0]
+    window = bytearray(b" " * 4096)
+    pos, out, i = 4096 - 16, bytearray(), 14
+    while i < len(data) and len(out) < size:
+        ctrl = data[i]
+        i += 1
+        for bit in range(8):
+            if i >= len(data) or len(out) >= size:
+                break
+            if ctrl & (1 << bit):
+                out.append(data[i])
+                window[pos] = data[i]
+                pos = (pos + 1) & 0xFFF
+                i += 1
+            else:
+                lo, hi = data[i], data[i + 1]
+                i += 2
+                mpos, mlen = lo | ((hi & 0xF0) << 4), (hi & 0x0F) + 3
+                for k in range(mlen):
+                    b = window[(mpos + k) & 0xFFF]
+                    out.append(b)
+                    window[pos] = b
+                    pos = (pos + 1) & 0xFFF
+    return bytes(out[:size])
+
+
+def pe_resources(data):
+    """Yield (type, name, bytes) for every resource leaf of a PE image."""
+    e = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[e:e + 4] != b"PE\0\0":
+        raise ValueError("not a PE image")
+    nsec = struct.unpack_from("<H", data, e + 6)[0]
+    optsz = struct.unpack_from("<H", data, e + 20)[0]
+    opt = e + 24
+    magic = struct.unpack_from("<H", data, opt)[0]
+    ddir = opt + (112 if magic == 0x20B else 96)
+    rsrc_rva = struct.unpack_from("<I", data, ddir + 2 * 8)[0]
+    secs = []
+    s = opt + optsz
+    for _ in range(nsec):
+        vsz, va, rsz, raw = struct.unpack_from("<IIII", data, s + 8)
+        secs.append((va, max(vsz, rsz), raw))
+        s += 40
+
+    def off(rva):
+        for va, sz, raw in secs:
+            if va <= rva < va + sz:
+                return raw + rva - va
+        raise ValueError("bad RVA %x" % rva)
+
+    base = off(rsrc_rva)
+
+    def name_of(entry_name):
+        if entry_name & 0x80000000:
+            p = base + (entry_name & 0x7FFFFFFF)
+            n = struct.unpack_from("<H", data, p)[0]
+            return data[p + 2:p + 2 + 2 * n].decode("utf-16-le")
+        return entry_name
+
+    def walk(offset, path):
+        named, ids = struct.unpack_from("<HH", data, base + offset + 12)
+        for k in range(named + ids):
+            name, target = struct.unpack_from("<II", data, base + offset + 16 + 8 * k)
+            here = path + [name_of(name)]
+            if target & 0x80000000:
+                yield from walk(target & 0x7FFFFFFF, here)
+            else:
+                rva, size = struct.unpack_from("<II", data, base + target)
+                yield here, data[off(rva):off(rva) + size]
+
+    for path, blob in walk(0, []):
+        yield path[0], path[1] if len(path) > 1 else None, blob
+
+
+def find_rxeg2io(src):
+    if os.path.isfile(src):
+        return src
+    for name in os.listdir(src):
+        if name.lower() in ("rxeg2io.dll", "rxeg2io.dl_"):
+            return os.path.join(src, name)
+    for root, _, files in os.walk(src):
+        for name in files:
+            if name.lower() in ("rxeg2io.dll", "rxeg2io.dl_"):
+                return os.path.join(root, name)
+    raise FileNotFoundError("rxeg2io.dll / rxeg2io.dl_ not found in %s" % src)
+
+
+def main(argv):
+    if len(argv) not in (2, 3):
+        print(__doc__, file=sys.stderr)
+        return 2
+    dest = argv[2] if len(argv) == 3 else DEFAULT_DEST
+    path = find_rxeg2io(argv[1])
+    data = open(path, "rb").read()
+    if data.startswith(SZDD):
+        data = szdd_expand(data)
+    found = 0
+    os.makedirs(dest, exist_ok=True)
+    for rtype, name, blob in pe_resources(data):
+        if rtype != "HALFTONES" or not isinstance(name, str):
+            continue
+        name = name.strip().strip('"')
+        if not blob.startswith(b"tHsG") or "/" in name or name.startswith("."):
+            continue
+        target = os.path.join(dest, name.upper())
+        with open(target, "wb") as f:
+            f.write(blob)
+        os.chmod(target, 0o644)
+        print("imported", target)
+        found += 1
+    if not found:
+        print("no halftone resources found in", path, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

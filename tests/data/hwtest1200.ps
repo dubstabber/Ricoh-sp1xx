@@ -1,0 +1,75 @@
+%!PS-Adobe-3.0
+%%Title: ricoh-sp1xx 1200 x 600 dpi test
+%%Pages: 1
+%%EndComments
+% Same layout as hwtest.ps (text, ramp, lines, gradient, frames) plus
+% patterns for the 1200 x 600 dpi mode (1200 dpi across, 600 dpi down):
+% line patches snapped to the device pixel grid, a Siemens star and an
+% aspect-ratio square/circle. Print with -o Resolution=1200x600dpi.
+/mm { 72 mul 25.4 div } def
+/F { findfont exch scalefont setfont } def
+% x0 y0 x1 y1 box: fill exactly the device pixels of this rectangle. The
+% corners are snapped to pixel corners and inset by 1/4 pixel, so neither
+% Ghostscript's any-part-of-pixel rule nor a pixel-centre rule adds a pixel.
+/box { transform round exch round exch /dy1 exch def /dx1 exch def
+       transform round exch round exch /dy0 exch def /dx0 exch def
+       dx0 dx1 2 copy gt { exch } if 0.25 sub /xb exch def 0.25 add /xa exch def
+       dy0 dy1 2 copy gt { exch } if 0.25 sub /yb exch def 0.25 add /ya exch def
+       xa ya itransform moveto xb ya itransform lineto
+       xb yb itransform lineto xa yb itransform lineto closepath fill } def
+% device pixel size in user units (x across, y down the page)
+/pxx { 1 0 idtransform pop abs } def
+/pxy { 0 1 idtransform exch pop abs } def
+%%Page: 1 1
+<< /PageSize [595 842] >> setpagedevice
+0 setgray
+20 /Helvetica-Bold F 15 mm 270 mm moveto (ricoh-sp1xx 1200 x 600 dpi test) show
+10 /Helvetica F 15 mm 262 mm moveto (Resolution=1200x600dpi: 1200 dpi across the page, 600 dpi down.) show
+% text sizes
+/y 250 mm def
+[4 5 6 8 10 12] { dup /Helvetica F 15 mm y moveto dup 3 string cvs show ( pt: The quick brown fox jumps over the lazy dog 0123456789) show pop /y y 6 mm sub def } forall
+% grey ramp 0..100 % in 11 patches
+0 1 10 { /i exch def 1 i 10 div sub setgray 15 mm i 16.5 mm mul add 185 mm 15 mm 20 mm rectfill
+  0 setgray 8 /Helvetica F 15 mm i 16.5 mm mul add 181 mm moveto i 10 mul 3 string cvs show (%) show } for
+% fine horizontal lines: 1, 2, 4 pixel widths at 600 dpi (as in hwtest.ps)
+0 setgray [1 2 4] { /w exch def w 600 div 72 mul setlinewidth 15 mm 165 mm w 8 mul mm sub moveto 120 mm 0 rlineto stroke } forall
+% radial gradient
+gsave 150 mm 120 mm translate 40 -1 0 { /r exch def r 40 div setgray 0 0 r mm 0 360 arc fill } for grestore
+% line patches, 18 x 25 mm, top edge at 120 mm, in device pixels
+% /vpatch: x0 on-px period-px  (vertical lines, step across the page)
+/vpatch { /per exch def /on exch def /x0 exch def
+  0 1 18 mm pxx div per div cvi 1 sub { /k exch def
+    x0 k per mul pxx mul add 95 mm
+    x0 k per mul on add pxx mul add 120 mm box } for } def
+% /hpatch: x0 on-px period-px  (horizontal lines, step down the page)
+/hpatch { /per exch def /on exch def /x0 exch def
+  0 1 25 mm pxy div per div cvi 1 sub { /k exch def
+    x0 95 mm k per mul pxy mul add
+    x0 18 mm add 95 mm k per mul on add pxy mul add box } for } def
+% A: vertical 50 % at 300 lines/inch (2 on, 2 off at 1200 dpi)
+15 mm 2 4 vpatch
+% B: horizontal 50 % at 300 lines/inch (1 on, 1 off at 600 dpi)
+37 mm 1 2 hpatch
+% C: vertical 50 % at 600 lines/inch (1 on, 1 off: only 1200 dpi can do it)
+59 mm 1 2 vpatch
+% D: vertical 25 % thin lines, 1/1200 inch wide, 300 lines/inch
+81 mm 1 4 vpatch
+7 /Helvetica F
+15 mm 91 mm moveto (A: | 300 lpi 50%) show
+37 mm 91 mm moveto (B: = 300 lpi 50%) show
+59 mm 91 mm moveto (C: | 600 lpi 50%) show
+81 mm 91 mm moveto (D: | 1/1200" 300 lpi) show
+% Siemens star, 36 black wedges, radius 22 mm
+gsave 60 mm 55 mm translate 0 10 350 { /a exch def
+  0 0 moveto 0 0 22 mm a a 5 add arc closepath fill } for grestore
+7 /Helvetica F 45 mm 29 mm moveto (Siemens star, r = 22 mm) show
+% aspect check: 30 mm square with inscribed circle
+0.5 setlinewidth 87 mm 25 mm 30 mm 30 mm rectstroke
+newpath 102 mm 40 mm 15 mm 0 360 arc closepath stroke
+7 /Helvetica F 87 mm 21 mm moveto (30 mm square + circle) show
+% margin frame at the vendor hardware margin (4.62 mm) and a 10 mm frame
+0.2 setlinewidth 4.62 mm 4.62 mm 210 mm 9.24 mm sub 297 mm 9.24 mm sub rectstroke
+10 mm 10 mm 190 mm 277 mm rectstroke
+8 /Helvetica F 12 mm 12 mm moveto (Outer frame = 4.62 mm hardware margin, inner frame = 10 mm) show
+showpage
+%%EOF

@@ -1,0 +1,11 @@
+# Ricoh SP 110/111/112 series (DDST): let the logged-in user talk to the
+# printer for status/settings (ricoh-sp1xx, ricoh-monitor). Printing goes
+# through CUPS and is unaffected.
+ACTION!="add|change", GOTO="ricoh_sp1xx_end"
+SUBSYSTEM!="usb", GOTO="ricoh_sp1xx_end"
+ENV{DEVTYPE}!="usb_device", GOTO="ricoh_sp1xx_end"
+
+# SP 112 / SP 112SU (SP 111SU) / SP 112SF (SP 111SF)
+ATTR{idVendor}=="05ca", ATTR{idProduct}=="0447|0448|0449", TAG+="uaccess", ENV{ricoh_sp1xx}="1"
+
+LABEL="ricoh_sp1xx_end"

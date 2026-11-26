@@ -1,0 +1,38 @@
+%!PS-Adobe-3.0
+%%Title: Ricoh SP 1xx driver test page
+%%Pages: 3
+%%DocumentMedia: A4 595 842 0 () ()
+%%EndComments
+/Helvetica findfont 28 scalefont setfont
+/ramp { % y
+  /y exch def
+  0 1 20 { /i exch def
+    i 20 div setgray
+    50 i 24.5 mul add y 24 60 rectfill
+  } for
+} def
+%%Page: 1 1
+<< /PageSize [595 842] >> setpagedevice
+0 setgray 50 780 moveto (Ricoh SP 1xx - page 1: text and ramp) show
+/Helvetica findfont 12 scalefont setfont
+50 750 moveto (The quick brown fox jumps over the lazy dog 0123456789) show
+/Helvetica findfont 6 scalefont setfont
+50 735 moveto (Six point text should stay crisp at 600 dpi.) show
+650 ramp
+% radial gradient
+gsave 297 380 translate
+100 -2 1 { /r exch def r 100 div setgray 0 0 r 0 360 arc fill } for
+grestore
+2 setlinewidth 0 setgray 50 100 495 120 rectstroke
+showpage
+%%Page: 2 2
+<< /PageSize [595 842] >> setpagedevice
+/Helvetica findfont 28 scalefont setfont
+0 setgray 50 780 moveto (Page 2: back side) show
+400 ramp
+showpage
+%%Page: 3 3
+<< /PageSize [595 842] >> setpagedevice
+0 setgray 50 780 moveto (Page 3) show
+showpage
+%%EOF

@@ -1,0 +1,698 @@
+"""The Scan tab: scan from the printer's flatbed and save the page to a file."""
+import os
+import tempfile
+
+import shiboken6
+
+from PySide6.QtCore import (QMarginsF, QProcess, QRectF, QSettings, QSizeF,
+                            QStandardPaths, Qt, QThreadPool, QTimer, QUrl,
+                            Signal)
+from PySide6.QtGui import (QDesktopServices, QImage, QImageWriter, QPageLayout,
+                           QPageSize, QPainter, QPdfWriter, QPixmap)
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout,
+                               QFrame, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QMessageBox, QProgressBar,
+                               QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+
+from . import scanner
+from .scanner import ScanError
+
+_QT_FORMAT = {"png": b"png", "jpg": b"jpeg", "tif": b"tiff"}
+_KILL_AFTER_MS = 15000  # after asking scanimage to cancel
+
+
+def _submit(fn, done, fail):
+    from .app import submit  # the app's thread pool helper
+    submit(fn, done, fail)
+
+
+def available_formats():
+    writable = {bytes(f).decode() for f in QImageWriter.supportedImageFormats()}
+    return [(ext, text) for ext, text in scanner.FORMATS
+            if ext == "pdf" or _QT_FORMAT[ext].decode() in writable]
+
+
+def to_qimage(magic, width, rows, bpl, data):
+    if magic == "P4":  # PBM: 1 is black; Qt prefers 0 = black, 1 = white
+        img = QImage(data, width, rows, bpl, QImage.Format_Mono).copy()
+        img.invertPixels()
+        img.setColorTable([0xFF000000, 0xFFFFFFFF])
+        return img
+    elif magic == "P6":
+        img = QImage(data, width, rows, bpl, QImage.Format_RGB888)
+    else:
+        img = QImage(data, width, rows, bpl, QImage.Format_Grayscale8)
+    return img.copy()  # own the pixels (`data` is released afterwards)
+
+
+def save_image(img, path, ext, dpi):
+    """Write `img` to `path` (via path.part, so no half-written files)."""
+    tmp = path + ".part"
+    try:
+        _write(img, path, tmp, ext, dpi)
+        os.replace(tmp, path)
+    except BaseException as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        if isinstance(e, OSError):
+            raise ScanError("Cannot save %s: %s" % (path, e.strerror or e))
+        raise
+
+
+def _write(img, path, tmp, ext, dpi):
+    if ext == "pdf":
+        res = dpi or 300
+        w = QPdfWriter(tmp)
+        w.setCreator("Ricoh SP 1xx Monitor")
+        w.setResolution(res)
+        w.setPageSize(QPageSize(QSizeF(img.width() * 25.4 / res,
+                                       img.height() * 25.4 / res),
+                                QPageSize.Millimeter, "Scan",
+                                QPageSize.ExactMatch))
+        w.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Millimeter)
+        gray = img.format() in (QImage.Format_Grayscale8,
+                                QImage.Format_Mono)
+        if gray and hasattr(w, "setColorModel"):  # Qt 6.8+
+            w.setColorModel(QPdfWriter.ColorModel.Grayscale)
+        p = QPainter()
+        if not p.begin(w):
+            raise ScanError("Cannot write %s." % path)
+        # Keep the scanned pixels (Flate) instead of Qt's default JPEG.
+        p.setRenderHint(QPainter.LosslessImageRendering)
+        # Qt rounds the page to whole points: fill the page exactly (the
+        # PDF keeps the scanned pixels, only the placement is scaled).
+        p.drawImage(QRectF(0, 0, w.width(), w.height()), img)
+        p.end()
+        del p, w
+    else:
+        wr = QImageWriter(tmp, _QT_FORMAT[ext])
+        if ext == "jpg":
+            wr.setQuality(92)
+        elif ext == "tif":
+            wr.setCompression(1)  # LZW
+        ok = wr.write(img)
+        err = wr.errorString()
+        if wr.device() is not None:
+            wr.device().close()
+        del wr
+        if not ok:
+            raise ScanError("Cannot save %s: %s" % (path, err))
+    if not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
+        raise ScanError("Cannot save %s." % path)
+
+
+def load_and_save(pnm_path, path, ext, dpi):
+    """Worker: read scanimage's output (and delete it, also when the app is
+    quitting), save the image, make a preview."""
+    try:
+        raw = scanner.read_pnm(pnm_path)
+    finally:
+        try:
+            os.remove(pnm_path)
+        except OSError:
+            pass
+    img = to_qimage(*raw)
+    del raw
+    if dpi:
+        dpm = round(dpi / 0.0254)
+        img.setDotsPerMeterX(dpm)
+        img.setDotsPerMeterY(dpm)
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    except OSError as e:
+        raise ScanError("Cannot save %s: %s" % (path, e.strerror or e))
+    save_image(img, path, ext, dpi)
+    preview = img.scaled(1000, 1400, Qt.KeepAspectRatio,
+                         Qt.SmoothTransformation)
+    return img, preview, path
+
+
+class Preview(QLabel):
+    """The last scan, scaled to the space available."""
+
+    def __init__(self):
+        super().__init__("No scan yet.")
+        self.setAlignment(Qt.AlignCenter)
+        self.setFrameShape(QFrame.StyledPanel)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setMinimumSize(220, 300)
+        self.pm = None
+
+    def set_image(self, img):
+        self.pm = QPixmap.fromImage(img) if img is not None else None
+        if self.pm is None:
+            self.clear()
+            self.setText("No scan yet.")
+        self._rescale()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._rescale()
+
+    def _rescale(self):
+        if self.pm is not None:
+            self.setPixmap(self.pm.scaled(self.size(), Qt.KeepAspectRatio,
+                                          Qt.SmoothTransformation))
+
+
+class ScanPanel(QWidget):
+    """Scan a page with scanimage and save it as PNG/JPEG/TIFF/PDF."""
+
+    busy_changed = Signal(bool)  # True while scanimage runs
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        conf = os.environ.get("RICOH_MONITOR_CONFIG")  # tests
+        self.prefs = (QSettings(conf, QSettings.IniFormat) if conf else
+                      QSettings("ricoh-sp1xx", "ricoh-monitor"))
+        self.scanners = None     # None: not looked for yet
+        self.options = {}
+        self.proc = None         # the running scanimage
+        self.pnm = None          # its output file
+        self.err = ""
+        self.canceled = False
+        self.saving = False
+        self.searching = False
+        self.printer = None      # the printer selected in the window
+        self.searched_for = None  # its USB address when we last searched
+        self.matched_for = None   # its USB address when we last chose for it
+        self.quitting = False
+        self.opt_gen = 0
+        self.dev_ready = False   # options of the selected device are known
+        self.image = None        # last scan
+        self.image_dpi = None
+        self.scan_dpi = None
+        self.last_path = None
+        self.formats = available_formats()
+        self._build()
+
+    # ---------------------------------------------------------------- UI
+
+    def _build(self):
+        outer = QHBoxLayout(self)
+        left = QVBoxLayout()
+        outer.addLayout(left, 0)
+
+        box = QGroupBox("Scanner")
+        bl = QVBoxLayout(box)
+        row = QHBoxLayout()
+        self.device_box = QComboBox()
+        self.device_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.device_box.setMinimumContentsLength(18)
+        self.device_box.currentIndexChanged.connect(self._device_changed)
+        row.addWidget(self.device_box, 1)
+        self.find_btn = QPushButton("Find")
+        self.find_btn.setToolTip("Look for scanners again")
+        self.find_btn.clicked.connect(self.find_scanners)
+        row.addWidget(self.find_btn)
+        bl.addLayout(row)
+        self.device_note = QLabel("")
+        self.device_note.setWordWrap(True)
+        bl.addWidget(self.device_note)
+        left.addWidget(box)
+
+        box = QGroupBox("Scan settings")
+        self.opt_form = QFormLayout(box)
+        self.mode_box = QComboBox()
+        self.res_box = QComboBox()
+        self.source_box = QComboBox()
+        self.opt_form.addRow("Mode:", self.mode_box)
+        self.opt_form.addRow("Resolution:", self.res_box)
+        self.opt_form.addRow("Source:", self.source_box)
+        self.opt_form.setRowVisible(2, False)
+        for b, key in ((self.mode_box, "mode"), (self.res_box, "resolution"),
+                       (self.source_box, "source")):
+            b.activated.connect(lambda _i, b=b, key=key:
+                                self.prefs.setValue("scan/" + key,
+                                                    b.currentData()))
+        left.addWidget(box)
+
+        box = QGroupBox("Save to")
+        sf = QFormLayout(box)
+        frow = QHBoxLayout()
+        pictures = QStandardPaths.writableLocation(
+            QStandardPaths.PicturesLocation) or os.path.expanduser("~")
+        self.folder_edit = QLineEdit(self.prefs.value("scan/folder", pictures))
+        self.folder_edit.textChanged.connect(self._names_changed)
+        frow.addWidget(self.folder_edit, 1)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self.browse)
+        frow.addWidget(browse)
+        sf.addRow("Folder:", frow)
+        self.base_edit = QLineEdit(self.prefs.value("scan/base", "scan"))
+        self.base_edit.textChanged.connect(self._names_changed)
+        sf.addRow("File name:", self.base_edit)
+        self.format_box = QComboBox()
+        for ext, text in self.formats:
+            self.format_box.addItem("%s (.%s)" % (text, ext), ext)
+        i = self.format_box.findData(self.prefs.value("scan/format", "png"))
+        self.format_box.setCurrentIndex(max(i, 0))
+        self.format_box.currentIndexChanged.connect(self._names_changed)
+        sf.addRow("Format:", self.format_box)
+        self.next_label = QLabel("")
+        self.next_label.setWordWrap(True)
+        self.next_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        sf.addRow("Next file:", self.next_label)
+        left.addWidget(box)
+
+        row = QHBoxLayout()
+        self.scan_btn = QPushButton("Scan")
+        self.scan_btn.setDefault(True)
+        self.scan_btn.clicked.connect(self.scan_or_cancel)
+        row.addWidget(self.scan_btn)
+        self.save_as_btn = QPushButton("Save As…")
+        self.save_as_btn.clicked.connect(self.save_as)
+        row.addWidget(self.save_as_btn)
+        self.open_btn = QPushButton("Open Folder")
+        self.open_btn.clicked.connect(self.open_folder)
+        row.addWidget(self.open_btn)
+        left.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        left.addWidget(self.progress)
+        self.message = QLabel("Put the page face down on the glass, aligned "
+                              "with the corner mark, close the lid and press "
+                              "Scan.")
+        self.message.setWordWrap(True)
+        self.message.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        left.addWidget(self.message)
+        left.addStretch(1)
+
+        self.preview = Preview()
+        outer.addWidget(self.preview, 1)
+        self._names_changed()
+        self._update_buttons()
+
+    def _update_buttons(self):
+        scanning = self.proc is not None
+        idle = not scanning and not self.saving
+        self.scan_btn.setText("Cancel" if scanning else "Scan")
+        self.scan_btn.setEnabled(scanning or (idle and self.dev_ready and
+                                              not self.searching))
+        for w in (self.device_box, self.mode_box, self.res_box,
+                  self.source_box, self.folder_edit, self.base_edit,
+                  self.format_box):
+            w.setEnabled(idle)
+        self.device_box.setEnabled(idle and not self.searching and
+                                   self.device_box.count() > 0)
+        self.find_btn.setEnabled(idle and not self.searching)
+        self.save_as_btn.setEnabled(idle and self.image is not None)
+        self.open_btn.setEnabled(bool(self.folder()))
+
+    def folder(self):
+        return os.path.expanduser(self.folder_edit.text().strip())
+
+    def fmt(self):
+        return self.format_box.currentData() or "png"
+
+    def next_path(self):
+        return scanner.next_filename(self.folder(), self.base_edit.text(),
+                                     self.fmt())
+
+    def _names_changed(self, *_):
+        if not self.folder():
+            self.next_label.setText("Choose a folder.")
+            self.next_label.setToolTip("")
+        else:
+            path = self.next_path()
+            self.next_label.setText(os.path.basename(path))
+            self.next_label.setToolTip(path)
+        self.prefs.setValue("scan/folder", self.folder_edit.text().strip())
+        self.prefs.setValue("scan/base", self.base_edit.text())
+        self.prefs.setValue("scan/format", self.fmt())
+        self.open_btn.setEnabled(bool(self.folder()))
+
+    def say(self, text):
+        self.message.setText(text)
+
+    # ------------------------------------------------------ the window
+
+    def scanning(self):
+        return self.proc is not None
+
+    def activate(self):
+        """The tab was shown: look for scanners the first time."""
+        self._names_changed()
+        if self.scanners is None and not self.searching:
+            self.find_scanners()
+        else:
+            self.set_printer(self.printer)
+
+    def set_printer(self, printer):
+        """The window's printer selection changed: prefer its scanner (a
+        scanner picked by hand stays until another printer is selected)."""
+        self.printer = printer if printer and printer.get("connected") else None
+        if self.scanners is None or self.searching or not self.idle() or \
+                self.quitting:
+            return  # applied when the panel is idle again
+        key = self._usb_key()
+        i = scanner.match_printer(self.scanners, self.printer)
+        if i is not None:
+            if key != self.matched_for:
+                self.matched_for = key
+                if i != self.device_box.currentIndex():
+                    self.device_box.setCurrentIndex(i)  # reads its options
+                    return
+        elif self.printer and key != self.searched_for and self.isVisible():
+            self.find_scanners()  # USB address changed (reconnected?)
+            return
+        if self.dev_ready:
+            self._device_note(self.device_box.currentData())
+
+    def _now_idle(self):
+        """A scan or save ended: catch up with the window's selection."""
+        self._update_buttons()
+        self.set_printer(self.printer)
+
+    def idle(self):
+        return self.proc is None and not self.saving
+
+    def _usb_key(self):
+        p = self.printer
+        return (p.get("bus"), p.get("address")) if p else None
+
+    def shutdown(self):
+        """Application quits: stop a running scan cleanly, let a save end."""
+        self.quitting = True
+        proc = self.proc
+        if proc is not None:
+            self.canceled = True
+            proc.terminate()
+            if not proc.waitForFinished(_KILL_AFTER_MS):
+                proc.kill()
+                proc.waitForFinished(3000)
+        if self.saving:
+            QThreadPool.globalInstance().waitForDone(60000)
+        self._remove_pnm()
+
+    # -------------------------------------------------------- discovery
+
+    def find_scanners(self):
+        if self.searching or not self.idle():
+            return
+        if not scanner.scanimage_path():
+            self.scanners = []
+            self.device_box.clear()
+            self.device_note.setText("scanimage (SANE) is not installed. "
+                                     "Install the sane-backends package to "
+                                     "scan.")
+            self.dev_ready = False
+            self._update_buttons()
+            return
+        self.searching = True
+        self.searched_for = self._usb_key()
+        self.dev_ready = False
+        self.opt_gen += 1  # drop option reads still running
+        self.device_note.setText("Looking for scanners…")
+        self._update_buttons()
+        _submit(scanner.list_scanners, self._found, self._find_failed)
+
+    def _find_failed(self, msg):
+        self.searching = False
+        self.scanners = []
+        self.device_box.clear()
+        self.device_note.setText(msg)
+        self._update_buttons()
+
+    def _found(self, found):
+        self.searching = False
+        self.scanners = found
+        prev = self.device_box.currentData()
+        self.device_box.blockSignals(True)
+        self.device_box.clear()
+        for k, s in enumerate(found):
+            self.device_box.addItem(scanner.label(s), s["name"])
+            self.device_box.setItemData(k, s["name"], Qt.ToolTipRole)
+        names = [s["name"] for s in found]
+        key = self._usb_key()
+        i = scanner.match_printer(found, self.printer)
+        if prev in names and (i is None or key == self.matched_for):
+            i = names.index(prev)  # keep the scanner in use
+        elif i is not None:
+            self.matched_for = key
+        elif found:
+            i = scanner.preferred_index(found, self.printer)
+        if found:
+            self.device_box.setCurrentIndex(i)
+        self.device_box.blockSignals(False)
+        if not found:
+            self.device_note.setText(
+                "No scanner found. Check that the printer is switched on and "
+                "connected (the SU and SF models have a scanner), then press "
+                "Find.")
+            self.dev_ready = False
+            self._update_buttons()
+            return
+        self._device_changed()
+
+    def _device_changed(self, *_):
+        dev = self.device_box.currentData()
+        self.dev_ready = False
+        self.opt_gen += 1
+        gen = self.opt_gen
+        if not dev:
+            self._update_buttons()
+            return
+        self.device_note.setText("Reading the scanner's options…")
+        self._update_buttons()
+        _submit(lambda: scanner.device_options(dev),
+                lambda o: self._options(o, gen, dev, None),
+                lambda m: self._options(None, gen, dev, m))
+
+    def _options(self, opts, gen, dev, err):
+        if gen != self.opt_gen or self.searching or \
+                dev != self.device_box.currentData():
+            return
+        if not opts:
+            opts = scanner.fallback_options(dev)
+        self.options = opts
+        for box, key, row in ((self.mode_box, "mode", 0),
+                              (self.res_box, "resolution", 1),
+                              (self.source_box, "source", 2)):
+            values, default = opts.get(key, ([], None))
+            box.clear()
+            for v in values:
+                box.addItem("%s dpi" % v if key == "resolution" else v, v)
+            want = self.prefs.value("scan/" + key, default)
+            i = box.findData(want)
+            if i < 0:
+                i = box.findData(default)
+            box.setCurrentIndex(max(i, 0))
+            self.opt_form.setRowVisible(row, bool(values))
+        if err:
+            self.device_note.setText(
+                "Could not read the scanner's options (%s); using the "
+                "defaults." % err)
+        else:
+            self._device_note(dev)
+        self.dev_ready = True
+        self._update_buttons()
+
+    def _device_note(self, dev):
+        note = "SANE device %s" % dev
+        i = scanner.match_printer(self.scanners or [], self.printer)
+        if i is not None and self.scanners[i]["name"] == dev:
+            note += " (the selected printer's scanner)"
+        self.device_note.setText(note)
+
+    # ------------------------------------------------------------ scanning
+
+    def scan_or_cancel(self):
+        if self.proc is not None:
+            self.cancel()
+        else:
+            self.start()
+
+    def start(self):
+        dev = self.device_box.currentData()
+        exe = scanner.scanimage_path()
+        if not dev or not exe or not self.idle() or not self.dev_ready or \
+                self.searching or self.quitting:
+            return
+        if not self.folder():
+            self.say("Choose a folder for the scans first.")
+            return
+        mode = self.mode_box.currentData() if self.mode_box.count() else None
+        res = self.res_box.currentData() if self.res_box.count() else None
+        src = self.source_box.currentData() if self.source_box.count() else None
+        try:
+            self.scan_dpi = int(float(res)) if res else None
+        except ValueError:
+            self.scan_dpi = None
+        fd, self.pnm = tempfile.mkstemp(prefix="ricoh-scan-", suffix=".pnm")
+        os.close(fd)
+        self.err = ""
+        self.canceled = False
+        proc = QProcess(self)
+        proc.setProgram(exe)
+        proc.setArguments(scanner.scan_args(dev, mode, res, src))
+        proc.setStandardOutputFile(self.pnm)
+        proc.readyReadStandardError.connect(self._stderr)
+        proc.finished.connect(self._finished)
+        proc.errorOccurred.connect(self._proc_error)
+        self.proc = proc
+        self.progress.setRange(0, 1000)
+        self.progress.setValue(0)
+        self.progress.show()
+        self.say("Scanning…")
+        self._update_buttons()
+        self.busy_changed.emit(True)
+        proc.start()
+
+    def cancel(self):
+        proc = self.proc
+        if proc is None or self.canceled:
+            return
+        self.canceled = True
+        self.say("Cancelling…")
+        proc.terminate()  # scanimage cancels the scan on SIGTERM
+
+        def kill():
+            if shiboken6.isValid(proc) and \
+                    proc.state() != QProcess.NotRunning:
+                proc.kill()
+        QTimer.singleShot(_KILL_AFTER_MS, kill)
+
+    def _stderr(self):
+        proc = self.proc
+        if proc is None:
+            return
+        chunk = bytes(proc.readAllStandardError()).decode("utf-8", "replace")
+        self.err = (self.err + chunk)[-8192:]
+        pct = scanner.last_progress(chunk)
+        if pct is not None:
+            self.progress.setValue(int(pct * 10))
+
+    def _proc_error(self, error):
+        if error == QProcess.FailedToStart and self.proc is not None:
+            msg = self.proc.errorString()
+            self._end_process()
+            self._remove_pnm()
+            self.say("Cannot run scanimage: %s" % msg)
+            self._now_idle()
+
+    def _end_process(self):
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            proc.deleteLater()
+        self.progress.hide()
+        self._update_buttons()
+        self.busy_changed.emit(False)
+
+    def _finished(self, code, status):
+        if self.proc is None:
+            return
+        self._stderr()
+        self._end_process()
+        if self.canceled:
+            self._remove_pnm()
+            self.say("Scan cancelled.")
+            self._now_idle()
+            return
+        if status != QProcess.NormalExit or code != 0:
+            self._remove_pnm()
+            self.say(scanner.error_message(self.err, code))
+            self._now_idle()
+            return
+        path = self.next_path()
+        pnm, ext, dpi = self.pnm, self.fmt(), self.scan_dpi
+        self.pnm = None  # the worker deletes it
+        self.saving = True
+        self.progress.setRange(0, 0)  # busy
+        self.progress.show()
+        self.say("Saving…")
+        self._update_buttons()
+        _submit(lambda: load_and_save(pnm, path, ext, dpi),
+                lambda r: self._saved(r, dpi), self._save_failed)
+
+    def _remove_pnm(self):
+        if self.pnm:
+            try:
+                os.remove(self.pnm)
+            except OSError:
+                pass
+            self.pnm = None
+
+    def _saved(self, result, dpi):
+        img, preview, path = result
+        self.saving = False
+        self._remove_pnm()
+        self.progress.hide()
+        self.image, self.image_dpi, self.last_path = img, dpi, path
+        self.preview.set_image(preview)
+        self.say("Saved %s (%d × %d pixels%s)." % (
+            path, img.width(), img.height(),
+            ", %d dpi" % dpi if dpi else ""))
+        self._names_changed()
+        self._now_idle()
+
+    def _save_failed(self, msg):
+        self.saving = False
+        self._remove_pnm()
+        self.progress.hide()
+        self.say(msg)
+        self._now_idle()
+
+    # ------------------------------------------------------------ files
+
+    def browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Save scans in",
+                                             self.folder() or
+                                             os.path.expanduser("~"))
+        if d:
+            self.folder_edit.setText(d)
+
+    def open_folder(self):
+        folder = self.folder()
+        if folder and os.path.isdir(folder):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        elif folder:
+            self.say("%s does not exist yet: it is created with the first "
+                     "scan." % folder)
+
+    def save_as(self):
+        if self.image is None or not self.idle():
+            return
+        filters = ["%s (*.%s)" % (text, ext) for ext, text in self.formats]
+        known = [e for e, _t in self.formats]
+        start = self.last_path or self.next_path()
+        dlg = QFileDialog(self, "Save scan as")
+        dlg.setAcceptMode(QFileDialog.AcceptSave)
+        dlg.setNameFilters(filters)
+        if self.fmt() in known:
+            dlg.selectNameFilter(filters[known.index(self.fmt())])
+        # The dialog adds the extension, so its overwrite question sees it.
+        dlg.setDefaultSuffix(self.fmt())
+        dlg.filterSelected.connect(
+            lambda f: dlg.setDefaultSuffix(known[filters.index(f)])
+            if f in filters else None)
+        dlg.setDirectory(os.path.dirname(start))
+        dlg.selectFile(os.path.basename(start))
+        if dlg.exec() != QDialog.Accepted or not dlg.selectedFiles():
+            return
+        path, chosen = dlg.selectedFiles()[0], dlg.selectedNameFilter()
+        ext = scanner.format_of(path)
+        if ext not in known:  # e.g. "notes.txt": add an image extension
+            ext = known[filters.index(chosen)] if chosen in filters else "png"
+            path += "." + ext
+            if os.path.exists(path) and QMessageBox.question(
+                    self, "Save scan as", "%s already exists. Replace it?"
+                    % os.path.basename(path)) != QMessageBox.Yes:
+                return
+        img, dpi = self.image, self.image_dpi
+        self.saving = True
+        self.say("Saving…")
+        self._update_buttons()
+
+        def done(_):
+            self.saving = False
+            self.last_path = path
+            self.say("Saved %s." % path)
+            self._names_changed()
+            self._now_idle()
+        _submit(lambda: save_image(img, path, ext, dpi), done,
+                self._save_failed)

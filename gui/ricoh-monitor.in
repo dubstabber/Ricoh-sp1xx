@@ -1,0 +1,6 @@
+#!/bin/sh
+# Launcher for the Ricoh SP 1xx Monitor.
+export PYTHONPATH="@DATADIR@/gui${PYTHONPATH:+:$PYTHONPATH}"
+# Keep the working directory off sys.path (Python 3.11+; ignored before).
+export PYTHONSAFEPATH=1
+exec python3 -m ricoh_monitor "$@"

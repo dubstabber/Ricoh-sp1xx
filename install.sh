@@ -1,0 +1,111 @@
+#!/bin/sh
+# Build and install the Ricoh SP 110/111/112 driver, then set up queues.
+#
+#   ./install.sh               build, install, migrate existing Ricoh queues
+#   ./install.sh --keep-usb    keep the usb:// backend on migrated queues
+#   ./install.sh --no-migrate  install files only
+set -eu
+
+KEEP_USB=0
+MIGRATE=1
+for arg in "$@"; do
+  case "$arg" in
+    --keep-usb) KEEP_USB=1 ;;
+    --no-migrate) MIGRATE=0 ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+cd "$(dirname "$0")"
+# lpinfo/lpadmin live in /usr/sbin on Debian/openSUSE.
+PATH="$PATH:/usr/sbin:/sbin"; export PATH
+SUDO=""
+[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+
+missing=""
+command -v cups-config >/dev/null 2>&1 || missing="$missing cups-devel"
+pkg-config --exists libusb-1.0 2>/dev/null || missing="$missing libusb1-devel"
+[ -e /usr/include/jbig.h ] || missing="$missing jbigkit-devel"
+if [ -n "$missing" ]; then
+  echo "Missing build dependencies:$missing"
+  if command -v dnf >/dev/null 2>&1; then
+    echo "Install with: sudo dnf install gcc make$missing"
+  elif command -v apt-get >/dev/null 2>&1; then
+    echo "Install with: sudo apt-get install build-essential libcups2-dev libusb-1.0-0-dev libjbig-dev"
+  fi
+  exit 1
+fi
+
+make
+$SUDO make install
+if command -v udevadm >/dev/null 2>&1; then
+  $SUDO udevadm control --reload-rules || true
+  $SUDO udevadm trigger --subsystem-match=usb --attr-match=idVendor=05ca || true
+fi
+if command -v systemctl >/dev/null 2>&1; then
+  $SUDO systemctl try-restart cups.service || true
+fi
+
+[ "$MIGRATE" -eq 1 ] || exit 0
+
+PPDDIR=/usr/share/ppd/ricoh-sp1xx
+echo
+echo "Looking for Ricoh SP 1xx queues..."
+# lpstat output is localised: parse it in the C locale.
+LC_ALL=C LC_MESSAGES=C LANG=C lpstat -v 2>/dev/null | while read -r _ _ queue uri; do
+  queue=${queue%:}
+  case "$uri" in
+    *RICOH*SP%2011*|*ricohsp://*) ;;
+    *) continue ;;
+  esac
+  model=$(printf '%s' "$uri" | sed -n 's|.*/\(SP%20[0-9]*[A-Z]*\).*|\1|p' | sed 's/%20/ /')
+  serial=$(printf '%s' "$uri" | sed -n 's|.*serial=\([^&]*\).*|\1|p')
+  [ -n "$model" ] || model="SP 112"
+  ppd="$PPDDIR/Ricoh-$(printf '%s' "$model" | tr ' ' '_').ppd"
+  [ -f "$ppd" ] || ppd="$PPDDIR/Ricoh-SP_112.ppd"
+  if [ "$KEEP_USB" -eq 1 ] || [ -z "$serial" ]; then
+    newuri="$uri"
+  else
+    newuri="ricohsp://RICOH/$(printf '%s' "$model" | sed 's/ /%20/g')?serial=$serial"
+  fi
+  # The CUPS model name of the PPD just installed (cups-driverd lists
+  # /usr/share/ppd as lsb/usr/...): installing by model name keeps the
+  # queue's saved option defaults. Exact match only, never a stale copy.
+  want="lsb/usr/ricoh-sp1xx/${ppd##*/}"
+  ppdname=$(lpinfo -m 2>/dev/null | awk -v f="$want" '$1 == f { print $1; exit }')
+  wasdisabled=0
+  LC_ALL=C LC_MESSAGES=C LANG=C lpstat -p "$queue" 2>/dev/null | grep -q ' disabled' && wasdisabled=1
+  echo "  $queue: $uri"
+  if [ "$newuri" != "$uri" ]; then
+    echo "    -> $newuri"
+    $SUDO lpadmin -p "$queue" -v "$newuri"
+  fi
+  if [ -n "$ppdname" ]; then
+    echo "    -> $ppdname"
+    # -m alone keeps the queue's defaults. But lpadmin re-uploads the
+    # queue's current PPD instead (ignoring the model) when that PPD's
+    # *DefaultImageableArea/PaperDimension disagree with *DefaultPageSize,
+    # a state copy_model itself leaves behind for non-A4 defaults. Of two
+    # calls, one always installs the model and the other only normalises
+    # the page-size lines; both keep the defaults.
+    $SUDO lpadmin -p "$queue" -m "$ppdname"
+    $SUDO lpadmin -p "$queue" -m "$ppdname"
+  else
+    echo "    -> $ppd"
+    echo "    warning: CUPS does not list $want yet; the queue's option"
+    echo "    defaults are reset to the PPD's (re-run after restarting CUPS)."
+    $SUDO lpadmin -p "$queue" -P "$ppd"
+  fi
+  if [ "$wasdisabled" -eq 1 ]; then
+    echo "    (queue is paused; resume it with: cupsenable $queue)"
+  fi
+done
+
+if ! LC_ALL=C LC_MESSAGES=C LANG=C lpstat -v 2>/dev/null | grep -q -i -E 'RICOH.*SP%2011|ricohsp://'; then
+  echo "No existing queue found. Connect the printer and run:"
+  echo "  lpinfo -v | grep ricohsp"
+  echo "  sudo lpadmin -p Ricoh_SP_112SU -E -v 'ricohsp://...' -P $PPDDIR/Ricoh-SP_112SU.ppd"
+fi
+echo
+echo "Done. Start the utility with: ricoh-monitor"

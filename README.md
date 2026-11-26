@@ -1,0 +1,232 @@
+# ricoh-sp1xx — Linux driver and utility for Ricoh SP 110/111/112 printers
+
+An open-source CUPS driver and status utility for the Ricoh SP 110, SP 111
+and SP 112 series (plain, SU and SF models, "DDST" GDI printers). It is a
+clean re-implementation of Ricoh's Windows driver and its *Smart Organizing
+Monitor*, based on static analysis of Ricoh's official Windows driver and
+utility (notes in [`re/notes/`](re/notes)).
+
+## What you get
+
+| Component | What it does |
+| --- | --- |
+| `rastertoricohddst` (CUPS filter) | Converts pages to the printer's PJL + JBIG stream, byte-compatible with the Windows driver |
+| `ricohsp` (CUPS backend) | Sends jobs over USB and reports toner level and printer errors to CUPS |
+| PPDs for 9 models | SP 110/111/112, SU and SF variants; all Windows paper sizes the printer can feed |
+| `ricoh-sp1xx` (CLI) | Status, toner, counters, job log, printer settings and test pages, with `--json` output |
+| `ricoh-monitor` (GUI) | Replacement for Smart Organizing Monitor (PySide6), with a Scan tab for the SU/SF flatbed |
+| `ddst-encode` | Encodes PBM/PGM/PPM pages into a print stream (testing, printing without CUPS) |
+| `tests/hw/calibration.py` | Print-and-scan tone calibration using the printer's own scanner |
+
+### Improvements over earlier Linux drivers
+
+Earlier drivers (Gurich, the `pstoricohddst-gdi` shell filter, the macOS
+port) guessed parts of the protocol. Comparing against the Windows driver
+showed several differences, now fixed:
+
+* **Media type and source names** — the printer expects `MEDIATYPE=PAPER`
+  for plain paper, `RECYCLE` (not `RECYCLED`) and `MEDIASOURCE=MANUALFEED`
+  (not `BYPASS`).
+* **Real dot count** — the printer uses `DOTCOUNT` for its toner estimate;
+  older filters sent a constant. Now it is the exact black-pixel count.
+* **JBIG parameters** — stripe height fixed at 128 lines like Windows
+  (jbigkit's default differs on short pages such as A6), vendor chunking
+  (first chunk 65556 bytes, then 65536).
+* **Exact sheet geometry** — page sizes in pixels are computed the way the
+  Windows driver does (e.g. A4 at 600 dpi is 4961 × 7016), and the CUPS
+  raster (which covers only the imageable area) is placed at its true
+  position on the sheet (verified to ±0.05 mm on paper).
+* **Correct grey values** — the PPDs request untransformed grey rasters;
+  Ghostscript's sGray output darkened mid-tones by about 20 levels.
+
+New features ported from the Windows driver:
+
+* **Two-sided printing with the printer's own prompt.** The printer has a
+  firmware-assisted manual duplex mode: the driver prints all front sides,
+  sends `MANUALDUPLEX=FLIPSIDE`, and the printer waits (status "Turn the
+  paper over"; no error light, so `ricoh-monitor` comes to the front) until
+  you put the stack back and press **Start**. Long- and short-edge binding,
+  odd page counts and multiple copies are handled. When it waits:
+  take out *all* printed sheets in the order they came out, including the
+  last one (for an odd page
+  count the printer feeds it once more and leaves its back blank; a missing
+  sheet ends the job with a paper error, `E1`), remove any other paper,
+  turn the stack over like a page of a book so the blank sides face up and
+  put it in the tray with the edge that came out first going in first.
+  Flatten curled sheets and push the stack all the way in: if the printer
+  fails to pick up a sheet in the back pass, pressing Start cancels the job
+  (Windows behaves the same). To recover, put the stack back the same way
+  and print just the back sides as a one-sided job:
+  `lp -o page-set=even file.pdf` (long-edge binding; for an odd page count
+  CUPS adds a blank last page, which keeps the stack in step).
+  Back sides are laid out like Ricoh's Windows driver does (not rotated for
+  long-edge binding), so keeping the same leading edge gives book-style
+  pages; this was checked on paper.
+* **Toner saver** — the vendor's 4×4 toner-save mask (about 54 % toner).
+* **Brightness and contrast** — the vendor tone curve, bit-exact.
+* **Measured tone correction** — laser dot gain made a linear 50 % grey
+  print about 61 % dark. Compensation curves measured on an SP 112SU with
+  its own scanner bring the printed ramp to within a few percent of linear
+  (better than Ricoh's built-in screen curves). `RicohToneCorrection=False`
+  turns it off.
+* **Halftone choice** — photo (clustered dot), text (fine screen), graphics
+  (line screen), error diffusion or pure black and white. Screens are
+  generated; you can optionally import Ricoh's own screens from your copy
+  of the Windows driver (`ricoh-sp1xx-import-halftones`).
+* **Skip blank pages**, **hardware copies** (sent once, printed *n* times)
+  and correctly collated copies.
+* **Status in CUPS** (with the `ricohsp` backend): toner level, cover open,
+  out of paper, toner empty, cartridge missing, flip-the-stack prompt…
+  The backend follows each job in the printer's own job log until it is
+  printed, so a CUPS job stays active while the printer waits for the stack
+  to be turned over and reports whether the printer completed, cancelled or
+  failed it.
+
+## Installing
+
+Build dependencies — Fedora: `sudo dnf install gcc make cups-devel
+jbigkit-devel libusb1-devel`; Debian/Ubuntu: `sudo apt install
+build-essential libcups2-dev libjbig-dev libusb-1.0-0-dev`. The utility needs
+`python3-pyside6` (or `pip install PySide6`) and `python3-cups`.
+
+```sh
+./install.sh            # build, install, migrate existing Ricoh queues
+./install.sh --keep-usb # same, but keep the stock usb:// backend
+```
+
+`install.sh` installs the filter, backend, PPDs (`/usr/share/ppd/ricoh-sp1xx`),
+the CLI, the GUI and a udev rule that lets the logged-in user query the
+printer. Existing Ricoh SP 1xx queues keep their names; they are switched to
+the new PPD and, unless `--keep-usb` is given, to the `ricohsp://` backend.
+
+To add a printer by hand:
+
+```sh
+lpinfo -v | grep ricohsp
+sudo lpadmin -p Ricoh_SP_112SU -E -v 'ricohsp://RICOH/SP%20112SU?serial=…' \
+     -P /usr/share/ppd/ricoh-sp1xx/Ricoh-SP_112SU.ppd
+```
+
+Optional — use Ricoh's original halftone screens (from the unpacked Windows
+driver, e.g. `r74516xx/DISK1`), then enable *Use imported Ricoh screens*:
+
+```sh
+sudo ricoh-sp1xx-import-halftones path/to/DISK1
+```
+
+## Printing options
+
+| Option | Values |
+| --- | --- |
+| `PageSize` | A4, Letter, Legal, A5, A6, B5, B6, Executive, Statement, 16K ×3, 8×13, 8.5×13, 8.25×13, Quarto, Letter Plus, Postcard, Kai 16/32, envelopes, custom 90–216 × 148–356 mm |
+| `MediaType` | PlainAndRecycle (default), Plain, Recycle, Thin, Thick1, Thick (heavy), Envelope, Transparency |
+| `InputSlot` | Tray1, Manual (bypass), Auto |
+| `Resolution` | 600dpi, 1200x600dpi (1200 dpi across the page, 600 down; same tone, sharper edges across; test page `tests/data/hwtest1200.ps`) |
+| `Duplex` / `sides` | None, DuplexNoTumble, DuplexTumble (printer-assisted manual duplex) |
+| `Collate` / `collate`, `sheet-collate` | True (default: whole sets), False (each page *n* times, sent once and copied by the printer) |
+| `RicohTonerSave` | False, True |
+| `RicohBrightness`, `RicohContrast` | −50 … 50 in steps of 10 |
+| `RicohHalftone` | Photo, Text, Graphics, Diffusion, Threshold |
+| `RicohToneCorrection` | True (measured dot-gain compensation, default), False |
+| `RicohSkipBlankPages` | False, True (one-sided jobs) |
+| `RicohVendorScreens` | False, True (needs imported screens) |
+
+Example: `lp -d Ricoh_SP_112SU -o sides=two-sided-long-edge -o RicohTonerSave=True file.pdf`
+
+## Status utility
+
+```sh
+ricoh-sp1xx status        # status, toner, tray paper, page counter
+ricoh-sp1xx watch         # follow status changes (e.g. the flip-the-stack prompt)
+ricoh-sp1xx info          # model, serial, firmware versions
+ricoh-sp1xx counters      # print/copy/scan/jam counters
+ricoh-sp1xx joblog        # the printer's own job log
+ricoh-sp1xx get           # all printer settings (energy saver, I/O timeout, ...)
+ricoh-sp1xx --json status # machine-readable, used by the GUI
+ricoh-monitor             # graphical utility
+```
+
+Everything above is verified on an SP 112SU
+([`re/notes/hardware-validation.md`](re/notes/hardware-validation.md)).
+Reading never claims a USB interface, so it does not disturb printing or
+scanning. Settings are changed with `ricoh-sp1xx set NAME=VALUE` (or the
+GUI's *Printer Configuration*) and test/configuration pages printed with
+`ricoh-sp1xx report test|config`:
+
+```sh
+ricoh-sp1xx set energy_saver_2_timer=5 io_timeout="60 sec"
+ricoh-sp1xx report config
+```
+
+Writes use the exact control-request framing of Ricoh's Windows stack
+(decoded from Microsoft's `usbprint.sys`); a different framing can lock the
+printer's USB interface until it is switched off, which is how this was
+found ([`re/notes/set-framing-investigation.md`](re/notes/set-framing-investigation.md)).
+Service mode, firmware update, factory reset and serial/identity writes are
+deliberately not implemented. `RICOH_DISABLE_WRITES=1` makes the tool and GUI
+read-only.
+
+## Tone calibration (optional)
+
+The built-in curves were measured on one SP 112SU. To measure your own
+printer with its scanner (SU/SF models):
+
+```sh
+python3 tests/hw/calibration.py make cal.prn --uncorrected
+lp -d YOUR_QUEUE -o raw cal.prn
+scanimage --mode Gray --resolution 600 --format=pnm > cal.pnm
+python3 tests/hw/calibration.py measure --uncorrected cal.pnm cal.json
+python3 tools/make-dotgain.py cal.json > src/dotgain.h && make
+```
+
+Without `--uncorrected` the page shows the current correction, which is a
+quick way to check it.
+
+## Scanner
+
+The SP 111SU/112SU scanner is driven by SANE's stock `ricoh2` backend
+(`scanimage -L`), so no scanner driver is needed. `ricoh-monitor` has a
+**Scan** tab on top of it: it picks the selected printer's scanner, scans
+in colour or grey at 300 or 600 dpi with a progress bar and cancel, shows a
+preview and saves each page as PNG, JPEG, TIFF or PDF with the resolution
+recorded in the file (`scan-001.png`, `scan-002.png`, … in the chosen
+folder; *Save As…* writes the last scan elsewhere). Device status polling
+pauses while the scanner runs.
+
+`ricoh2` announces a few more lines than it sends (3508 for 3504 at
+300 dpi, 8 at 600 dpi), so `scanimage --format=png` fails with a truncated
+file; the Scan tab reads scanimage's PNM output and keeps the rows that
+arrived (the last ~0.3 mm of the glass).
+
+## Development
+
+```sh
+make            # build into build/
+make test       # encoder, stream, PPD and CUPS-chain tests (no printer needed)
+python3 tests/ddst_decode.py stream.prn --pbm-dir pages/   # inspect a stream
+RICOH_SP1XX_TOOL=build/ricoh-sp1xx PYTHONPATH=gui python3 -m ricoh_monitor
+```
+
+Layout:
+
+```
+src/        filter, backend, CLI and shared C code
+ppd/        PPD generator (ppd/out/ after make)
+gui/        ricoh_monitor PySide6 application
+tests/      test suite and stream decoder
+tools/      ricoh-sp1xx-import-halftones
+re/notes/   protocol documentation from the reverse engineering
+re/tools/   helpers used for the analysis (SZDD, PE, HFT readers)
+udev/       device access rule
+```
+
+The reverse-engineering notes cite the addresses in the Windows binaries for
+every finding so they can be checked. No Ricoh code is included in the
+driver. A few small tables hold the same values as Ricoh's driver because
+the printer needs them (PJL keywords, paper sizes, the toner-save
+pattern); vendor halftone screens are only used if you import them from
+your own copy.
+
+## Licence
+
+GPL-3.0-or-later.

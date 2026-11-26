@@ -1,0 +1,27 @@
+%!PS-Adobe-3.0
+%%Title: ricoh-sp1xx hardware test
+%%Pages: 1
+%%EndComments
+/mm { 72 mul 25.4 div } def
+/F { findfont exch scalefont setfont } def
+%%Page: 1 1
+<< /PageSize [595 842] >> setpagedevice
+0 setgray
+20 /Helvetica-Bold F 15 mm 270 mm moveto (ricoh-sp1xx hardware test 1) show
+10 /Helvetica F 15 mm 262 mm moveto (New CUPS filter: PJL + JBIG stream as produced by the Windows driver.) show
+% text sizes
+/y 250 mm def
+[4 5 6 8 10 12] { dup /Helvetica F 15 mm y moveto dup 3 string cvs show ( pt: The quick brown fox jumps over the lazy dog 0123456789) show pop /y y 6 mm sub def } forall
+% grey ramp 0..100 % in 11 patches
+0 1 10 { /i exch def 1 i 10 div sub setgray 15 mm i 16.5 mm mul add 185 mm 15 mm 20 mm rectfill
+  0 setgray 8 /Helvetica F 15 mm i 16.5 mm mul add 181 mm moveto i 10 mul 3 string cvs show (%) show } for
+% fine lines: 1, 2, 4 pixel widths at 600 dpi
+0 setgray [1 2 4] { /w exch def w 600 div 72 mul setlinewidth 15 mm 165 mm w 8 mul mm sub moveto 120 mm 0 rlineto stroke } forall
+% radial gradient
+gsave 150 mm 120 mm translate 40 -1 0 { /r exch def r 40 div setgray 0 0 r mm 0 360 arc fill } for grestore
+% margin frame at the vendor hardware margin (4.62 mm) and a 10 mm frame
+0.2 setlinewidth 4.62 mm 4.62 mm 210 mm 9.24 mm sub 297 mm 9.24 mm sub rectstroke
+10 mm 10 mm 190 mm 277 mm rectstroke
+8 /Helvetica F 12 mm 12 mm moveto (Outer frame = 4.62 mm hardware margin, inner frame = 10 mm) show
+showpage
+%%EOF

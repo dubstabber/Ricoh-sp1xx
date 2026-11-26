@@ -1,0 +1,112 @@
+{
+ "description": "Printed tone response of the rastertoricohddst halftones, measured on a Ricoh SP 112SU (controller 2013/07/30 V1.01, engine V1.11:03) by printing tests/data hardware test 2 (11-step ramps, exact device values, 600x600 dpi, plain paper, toner band 31-40%) and scanning it with the printer's own scanner (SANE ricoh2, 600 dpi grey). Values are mean scanner grey levels (0-255) per patch; input steps are 0,10,...,100 % ink.",
+ "date": "2026-11-26",
+ "paper_white": 255.0,
+ "solid_black": 52.991447,
+ "input_percent": [
+  0,
+  10,
+  20,
+  30,
+  40,
+  50,
+  60,
+  70,
+  80,
+  90,
+  100
+ ],
+ "scan_grey": {
+  "Photo": [
+   254.98,
+   241.21,
+   216.89,
+   192.5,
+   164.32,
+   133.74,
+   112.82,
+   88.85,
+   67.04,
+   53.78,
+   53.73
+  ],
+  "Text": [
+   254.98,
+   240.55,
+   214.22,
+   185.98,
+   153.48,
+   118.93,
+   98.83,
+   74.77,
+   55.54,
+   50.08,
+   52.87
+  ],
+  "Graphics": [
+   254.97,
+   241.18,
+   216.46,
+   190.63,
+   162.66,
+   134.57,
+   103.15,
+   71.11,
+   53.81,
+   50.14,
+   51.4
+  ],
+  "Diffusion": [
+   254.98,
+   253.17,
+   227.2,
+   169.76,
+   119.94,
+   83.77,
+   72.47,
+   59.41,
+   52.37,
+   49.2,
+   53.96
+  ],
+  "Photo+TonerSave": [
+   254.97,
+   252.77,
+   239.66,
+   225.41,
+   210.74,
+   193.76,
+   183.02,
+   169.85,
+   156.93,
+   138.38,
+   119.54
+  ],
+  "Photo b+30": [
+   254.97,
+   251.25,
+   242.73,
+   231.97,
+   220.22,
+   208.83,
+   191.07,
+   168.33,
+   136.27,
+   101.32,
+   47.63
+  ],
+  "Photo b-30": [
+   254.92,
+   212.54,
+   154.92,
+   117.58,
+   92.43,
+   73.37,
+   65.25,
+   55.57,
+   51.48,
+   49.38,
+   48.65
+  ]
+ }
+}

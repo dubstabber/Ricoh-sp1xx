@@ -1,0 +1,131 @@
+# Ricoh SP 110/111/112 series driver for Linux (CUPS) + status utility.
+#
+# Build dependencies (Fedora): cups-devel jbigkit-devel libusb1-devel
+#                     (Debian): libcups2-dev libjbig-dev libusb-1.0-0-dev
+# Runtime: ghostscript (cups-filters), python3-pyside6 for the utility.
+
+PREFIX        ?= /usr
+DESTDIR       ?=
+CC            ?= cc
+CFLAGS        ?= -O2 -g
+WARN          := -Wall -Wextra -Wno-deprecated-declarations
+CPPFLAGS      ?=
+LDFLAGS       ?=
+
+CUPS_CONFIG   ?= cups-config
+PKG_CONFIG    ?= pkg-config
+CUPS_CFLAGS   ?= $(shell $(CUPS_CONFIG) --cflags 2>/dev/null)
+CUPS_LIBS     ?= $(shell $(CUPS_CONFIG) --libs 2>/dev/null || echo -lcups)
+USB_CFLAGS    ?= $(shell $(PKG_CONFIG) --cflags libusb-1.0 2>/dev/null)
+USB_LIBS      ?= $(shell $(PKG_CONFIG) --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
+JBIG_LIBS     ?= -ljbig
+CUPS_SERVERBIN?= $(shell $(CUPS_CONFIG) --serverbin 2>/dev/null || echo $(PREFIX)/lib/cups)
+
+PPDDIR        ?= $(PREFIX)/share/ppd/ricoh-sp1xx
+DATADIR       ?= $(PREFIX)/share/ricoh-sp1xx
+UDEVDIR       ?= $(PREFIX)/lib/udev/rules.d
+BINDIR        ?= $(PREFIX)/bin
+APPDIR        ?= $(PREFIX)/share/applications
+
+B := build
+DEFS := -DHALFTONE_DIR='"$(DATADIR)/halftones"'
+
+FILTER  := $(B)/rastertoricohddst
+BACKEND := $(B)/ricohsp
+TOOL    := $(B)/ricoh-sp1xx
+ENCODER := $(B)/ddst-encode
+
+all: $(FILTER) $(BACKEND) $(TOOL) $(ENCODER) ppds
+
+$(B):
+	mkdir -p $(B)
+
+$(B)/%.o: src/%.c src/*.h | $(B)
+	$(CC) $(CPPFLAGS) $(DEFS) $(CUPS_CFLAGS) $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+
+CORE := $(B)/ddst.o $(B)/halftone.o $(B)/render.o $(B)/spool.o
+
+$(FILTER): $(B)/rastertoricohddst.o $(CORE)
+	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS) $(JBIG_LIBS) -lm
+
+$(ENCODER): $(B)/ddst-encode.o $(CORE)
+	$(CC) $(LDFLAGS) -o $@ $^ $(JBIG_LIBS) -lm
+
+$(BACKEND): $(B)/backend.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o
+	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS) $(USB_LIBS)
+
+$(TOOL): $(B)/tool.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(B)/settings.o $(B)/json.o
+	$(CC) $(LDFLAGS) -o $@ $^ $(USB_LIBS)
+
+# Test builds of the USB programs against the fake printer (tests/fakeusb.c).
+FAKE := $(B)/test/fakeusb.o
+$(FAKE): tests/fakeusb.c | $(B)
+	mkdir -p $(B)/test
+	$(CC) $(CPPFLAGS) $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+
+$(B)/test/ricoh-sp1xx: $(B)/tool.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(B)/settings.o $(B)/json.o $(FAKE)
+	$(CC) $(LDFLAGS) -o $@ $^
+
+# The test backend follows jobs with a short poll interval.
+$(B)/test/backend.o: src/backend.c src/*.h | $(B)
+	mkdir -p $(B)/test
+	$(CC) $(CPPFLAGS) $(DEFS) -DJOB_POLL_MS=50 $(CUPS_CFLAGS) $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+
+$(B)/test/ricohsp: $(B)/test/backend.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(FAKE)
+	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS)
+
+fake: $(B)/test/ricoh-sp1xx $(B)/test/ricohsp
+
+PPD_STAMP := ppd/out/.generated
+ppds: $(PPD_STAMP)
+$(PPD_STAMP): ppd/generate.py
+	python3 -I ppd/generate.py ppd/out
+	touch $@
+
+# Rebuild render.o when DATADIR (compiled-in halftone path) changes.
+$(B)/datadir.stamp: FORCE | $(B)
+	@printf '%s\n' '$(DATADIR)' | cmp -s - $@ || printf '%s\n' '$(DATADIR)' > $@
+$(B)/render.o: $(B)/datadir.stamp
+FORCE:
+
+test: all fake
+	python3 -I tests/run_tests.py
+
+install: all
+	install -d $(DESTDIR)$(CUPS_SERVERBIN)/filter $(DESTDIR)$(CUPS_SERVERBIN)/backend
+	install -m 0755 $(FILTER) $(DESTDIR)$(CUPS_SERVERBIN)/filter/
+	install -m 0700 $(BACKEND) $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohsp
+	install -d $(DESTDIR)$(PPDDIR) $(DESTDIR)$(DATADIR)/halftones $(DESTDIR)$(BINDIR)
+	install -m 0644 ppd/out/*.ppd $(DESTDIR)$(PPDDIR)/
+	install -m 0755 $(TOOL) $(DESTDIR)$(BINDIR)/
+	install -d $(DESTDIR)$(UDEVDIR)
+	install -m 0644 udev/60-ricoh-sp1xx.rules $(DESTDIR)$(UDEVDIR)/
+	install -d $(DESTDIR)$(DATADIR)/gui/ricoh_monitor
+	install -m 0644 gui/ricoh_monitor/*.py $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/
+	sed 's|/usr/share/ricoh-sp1xx/halftones|$(DATADIR)/halftones|' \
+	    tools/ricoh-sp1xx-import-halftones > $(DESTDIR)$(BINDIR)/ricoh-sp1xx-import-halftones
+	chmod 0755 $(DESTDIR)$(BINDIR)/ricoh-sp1xx-import-halftones
+	sed 's|@DATADIR@|$(DATADIR)|' gui/ricoh-monitor.in > $(DESTDIR)$(BINDIR)/ricoh-monitor
+	chmod 0755 $(DESTDIR)$(BINDIR)/ricoh-monitor
+	install -d $(DESTDIR)$(APPDIR)
+	install -m 0644 gui/ricoh-monitor.desktop $(DESTDIR)$(APPDIR)/
+
+uninstall:
+	rm -f $(DESTDIR)$(CUPS_SERVERBIN)/filter/rastertoricohddst
+	rm -f $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohsp
+	rm -f $(DESTDIR)$(PPDDIR)/Ricoh-SP_*.ppd
+	-rmdir $(DESTDIR)$(PPDDIR) 2>/dev/null
+	rm -f $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/*.py
+	rm -rf $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/__pycache__
+	rm -f $(DESTDIR)$(DATADIR)/halftones/*.HFT
+	-rmdir $(DESTDIR)$(DATADIR)/gui/ricoh_monitor $(DESTDIR)$(DATADIR)/gui \
+	    $(DESTDIR)$(DATADIR)/halftones $(DESTDIR)$(DATADIR) 2>/dev/null
+	rm -f $(DESTDIR)$(BINDIR)/ricoh-sp1xx $(DESTDIR)$(BINDIR)/ricoh-monitor
+	rm -f $(DESTDIR)$(BINDIR)/ricoh-sp1xx-import-halftones
+	rm -f $(DESTDIR)$(UDEVDIR)/60-ricoh-sp1xx.rules
+	rm -f $(DESTDIR)$(APPDIR)/ricoh-monitor.desktop
+
+clean:
+	rm -rf $(B) ppd/out
+
+.PHONY: all fake ppds test install uninstall clean FORCE

@@ -1,0 +1,13 @@
+build/
+ppd/out/
+__pycache__/
+*.pyc
+# Unpacked vendor binaries and IDA databases: never distribute
+re/extracted/
+*.i64
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+references/
