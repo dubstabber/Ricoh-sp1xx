@@ -44,37 +44,20 @@ abstract class PageSource : Closeable {
     abstract val pageCount: Int
     abstract fun render(index: Int, strip: Bitmap, top: Int, sx: Float, sy: Float, paper: Paper)
     override fun close() {}
+}
 
-    companion object {
-        /**
-         * Places a w x h (pt) item on the sheet: 1:1 if it is the sheet's
-         * size, else scaled to fit the printable area, centred; turned to
-         * portrait when that fits better.
-         */
-        fun placement(w: Float, h: Float, paper: Paper, oneToOne: Boolean): Matrix {
-            val pw = paper.widthPt.toFloat()
-            val ph = paper.heightPt.toFloat()
-            val rotate = w > h && pw < ph
-            val iw = if (rotate) h else w
-            val ih = if (rotate) w else h
-            val m = Matrix()
-            if (rotate) { // counter-clockwise like the desktop chain: top edge -> left edge
-                m.postRotate(-90f)
-                m.postTranslate(0f, w)
-            }
-            val sameSize = oneToOne && kotlin.math.abs(iw - pw) < pw * 0.02f &&
-                kotlin.math.abs(ih - ph) < ph * 0.02f
-            if (sameSize) {
-                m.postScale(pw / iw, ph / ih)
-            } else {
-                val margin = HARDWARE_MARGIN_PT.toFloat()
-                val s = min((pw - 2 * margin) / iw, (ph - 2 * margin) / ih)
-                m.postScale(s, s)
-                m.postTranslate((pw - iw * s) / 2, (ph - ih * s) / 2)
-            }
-            return m
-        }
+/** A small picture of page [index] as it lands on the sheet, [width] pixels wide. */
+fun PageSource.preview(index: Int, paper: Paper, width: Int): Bitmap {
+    val height = Math.round(width * paper.heightPt / paper.widthPt).toInt()
+    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(Color.WHITE)
+    try {
+        render(index, bmp, 0, (width / paper.widthPt).toFloat(), (height / paper.heightPt).toFloat(), paper)
+    } catch (e: Throwable) {
+        bmp.recycle()
+        throw e
     }
+    return bmp
 }
 
 /** Sources drawn with a Canvas in sheet points. */
@@ -167,11 +150,32 @@ class TestPage(private val device: String) : CanvasSource() {
     }
 }
 
-/** Photos, one per page, fitted to the printable area. */
-class ImagesSource(private val files: List<File>) : CanvasSource() {
-    override val pageCount get() = files.size
+/**
+ * A photo to print: [width] x [height] pixels the right way up (after its
+ * EXIF orientation) and its resolution in dpi (0: the file has none).
+ */
+class Photo(val file: File, val dpi: Float, val width: Int, val height: Int)
+
+/** How photos are put on the sheet ([size] is FIT, FILL or ACTUAL). */
+data class PhotoStyle(
+    val size: Scale = Scale.FIT,
+    val orientation: Orientation = Orientation.AUTO,
+    val marginPt: Float = HARDWARE_MARGIN_PT.toFloat(),
+) {
+    /** ACTUAL needs the photo's resolution: without one it is fitted. */
+    fun scaleFor(photo: Photo) = if (size == Scale.ACTUAL && photo.dpi <= 0f) Scale.FIT else size
+}
+
+/** Photos, one per page; decoded at most about [maxSide] pixels (more for big photos). */
+class ImagesSource(
+    private val photos: List<Photo>,
+    private val style: PhotoStyle = PhotoStyle(),
+    private val maxSide: Int = 4000,
+) : CanvasSource() {
+    override val pageCount get() = photos.size
     private var cached = -1
     private var bitmap: Bitmap? = null
+    private var scaleDown = 1f // pixels of the file per decoded pixel
     private var orientation = Matrix()
 
     private fun load(index: Int): Bitmap? {
@@ -179,18 +183,19 @@ class ImagesSource(private val files: List<File>) : CanvasSource() {
         bitmap?.recycle()
         bitmap = null
         cached = index
-        val file = files[index]
+        val file = photos[index].file
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         // A4 at 600 dpi is about 5000 x 7000 pixels: no need for more.
         var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 4000) sample *= 2
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
         bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         })
         orientation = Matrix()
         val b = bitmap ?: return null
+        scaleDown = bounds.outWidth.toFloat() / b.width
         val exif = runCatching { ExifInterface(file.path) }.getOrNull()
         when (exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> orientation.setScale(-1f, 1f)
@@ -210,12 +215,21 @@ class ImagesSource(private val files: List<File>) : CanvasSource() {
     }
 
     override fun draw(index: Int, canvas: Canvas, paper: Paper) {
-        val b = load(index) ?: throw IllegalStateException("Cannot read image ${files[index].name}")
+        val photo = photos[index]
+        val b = load(index) ?: throw IllegalStateException("Cannot read image ${photo.file.name}")
         val r = RectF(0f, 0f, b.width.toFloat(), b.height.toFloat())
         orientation.mapRect(r)
+        val scale = style.scaleFor(photo)
+        // in points for ACTUAL; any unit will do for the others
+        val unit = if (scale == Scale.ACTUAL) scaleDown * 72f / photo.dpi else 1f
         val m = Matrix(orientation)
-        m.postConcat(placement(r.width(), r.height(), paper, oneToOne = false))
+        m.postScale(unit, unit)
+        val p = Placement.of(r.width() * unit, r.height() * unit, paper, scale, style.orientation, style.marginPt)
+        m.postConcat(p.matrix)
+        canvas.save()
+        canvas.clipRect(p.clip)
         canvas.drawBitmap(b, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        canvas.restore()
     }
 
     override fun close() {
@@ -224,8 +238,15 @@ class ImagesSource(private val files: List<File>) : CanvasSource() {
     }
 }
 
-/** A PDF document, rendered by Android's PdfRenderer one strip at a time. */
-class PdfSource(file: File) : PageSource() {
+/**
+ * A PDF document, rendered by Android's PdfRenderer one strip at a time.
+ * The defaults are those of Android's Print menu.
+ */
+class PdfSource(
+    file: File,
+    private val scale: Scale = Scale.AUTO,
+    private val orientation: Orientation = Orientation.AUTO,
+) : PageSource() {
     private val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = try { PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
     private var page: PdfRenderer.Page? = null
@@ -237,12 +258,15 @@ class PdfSource(file: File) : PageSource() {
             page = null
             renderer.openPage(index).also { page = it }
         }
-        val m = placement(p.width.toFloat(), p.height.toFloat(), paper, oneToOne = true)
+        val pl = Placement.of(p.width.toFloat(), p.height.toFloat(), paper, scale, orientation)
+        val m = Matrix(pl.matrix)
         m.postScale(sx, sy)
         m.postTranslate(0f, -top.toFloat())
         // only the page box: nothing outside it prints into the margins
         val box = RectF(0f, 0f, p.width.toFloat(), p.height.toFloat())
         m.mapRect(box)
+        val area = RectF(pl.clip.left * sx, pl.clip.top * sy - top, pl.clip.right * sx, pl.clip.bottom * sy - top)
+        if (!box.intersect(area)) return
         val clip = android.graphics.Rect(kotlin.math.floor(box.left).toInt(), kotlin.math.floor(box.top).toInt(),
             kotlin.math.ceil(box.right).toInt(), kotlin.math.ceil(box.bottom).toInt())
         if (!clip.intersect(0, 0, strip.width, strip.height)) return

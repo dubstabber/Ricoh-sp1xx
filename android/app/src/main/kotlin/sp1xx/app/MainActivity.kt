@@ -114,6 +114,11 @@ class MainActivity : Activity() {
         handleIntent(intent)
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!printPanel.onActivityResult(requestCode, resultCode, data))
+            super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
@@ -422,8 +427,7 @@ class MainActivity : Activity() {
 
         updated = text("", 13f).apply { setPadding(0, dp(16), 0, 0) }
         column.addView(updated)
-        column.addView(text("Printer settings, two-sided printing and Android's Print menu " +
-            "come next.", 13f))
+        column.addView(text("Printer settings and two-sided printing come next.", 13f))
 
         val scroll = ScrollView(this).apply { addView(column) }
         if (Build.VERSION.SDK_INT >= 30) {

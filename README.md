@@ -215,10 +215,24 @@ support. It runs the same C code as the desktop driver: the print pipeline
 (tone correction, halftoning, JBIG stream, copies) and the `ricoh-sp1xx`
 commands, opened through Android's USB permission system with libusb.
 
-* **Print** PDFs and photos shared or opened to "SP 1xx Printer": paper
-  size, 600 or 1200 × 600 dpi, halftone, paper type, copies, toner save; a
-  built-in test page; Cancel after the current page or Stop now (the job is
-  still ended cleanly for the printer).
+* **Print** PDFs, photos and plain-text files shared or opened to "SP 1xx
+  Printer", or picked with Choose file: paper size, 600 or 1200 × 600 dpi,
+  halftone, paper type, copies, toner save; a built-in test page; Cancel
+  after the current page or Stop now (the job is still ended cleanly for
+  the printer). Each format has its own settings, remembered per format,
+  and a preview of the first page to print:
+  * PDF: pages (e.g. `1-3, 5, 8-`), scale (Auto: 100 % when the page is the
+    paper's size, else fitted; Fit to printable area; Actual size),
+    orientation (Auto turns landscape pages; Portrait; Landscape), last page
+    first.
+  * Photos: fit to page, fill the page (crop) or actual size from the
+    file's own resolution (PNG pHYs, JPEG JFIF or EXIF; photos without one
+    are fitted), orientation, margins.
+  * Text (`.txt`, `.csv`, `.md`, logs, text shared by an app): font
+    (monospace, sans serif, serif), size, margins, a header with the file
+    name and page numbers, pages, last page first. UTF-8, UTF-16 (with a
+    BOM) or Windows-1252; tabs every 8 columns; a form feed starts a new
+    page; up to 5 MB.
 * **Scan** in grey or colour at 300 or 600 dpi to PNG (8-bit grey with the
   resolution), JPEG or PDF in `Pictures/` or `Documents/SP 1xx Printer`, and
   share the result. The scanner protocol is that of SANE's `ricoh2` backend,
@@ -273,7 +287,9 @@ Verified on a Samsung Galaxy Tab S9 FE (Android 16) through a USB-C dock:
 status, printing (the printer's job log shows the job Completed), grey and
 colour scans at 300 and 600 dpi, and the Print menu (a PDF through the
 system print dialog, decoded page by page, and an image printed on paper
-from Fossify Gallery with the app not running, checked by scanning it). Not there yet:
+from Fossify Gallery with the app not running, checked by scanning it), and
+the per-format settings (previews of each setting, and text pages captured
+and decoded at 600 dpi). Not there yet:
 two-sided printing from the app, printer settings.
 
 ## Development
