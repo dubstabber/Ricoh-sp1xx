@@ -11,3 +11,16 @@ re/extracted/
 *.nam
 *.til
 references/
+# Never publish: signing keys, local editor/agent settings, print captures,
+# saved cut jobs, scans and release packages
+*.jks
+*.keystore
+keystore.properties
+.idea/
+.vscode/
+.claude/
+CLAUDE.local.md
+*.prn
+*.cut
+*.pnm
+dist/

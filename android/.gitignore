@@ -6,4 +6,8 @@
 build/
 /app/.cxx/
 local.properties
+keystore.properties
+*.jks
+*.keystore
+.idea/
 *.apk

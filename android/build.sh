@@ -1,5 +1,7 @@
 #!/bin/sh
-# Build the Android app: ./build.sh [gradle tasks...] (default: assembleDebug)
+# Build the Android app: ./build.sh [gradle tasks...] (default: assembleDebug).
+# For publishing: ./build.sh assembleRelease (see keystore.properties in
+# app/build.gradle.kts); debug builds have test hooks and a debug key.
 # Needs the Android SDK (ANDROID_HOME or ~/Android/Sdk) and a full JDK 17
 # or 21: $JAVA_HOME if it has javac, otherwise ~/Android/jdk-21.
 set -eu

@@ -249,6 +249,26 @@ cd android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+To publish an APK, build a release: debug builds have test hooks and are
+signed with your machine's debug key. Create a signing key once (keep it
+private and backed up: updates need the same key; the name you give in
+`-dname` is visible to everyone who gets the APK):
+
+```sh
+keytool -genkeypair -keystore ~/sp1xx-release.jks -alias sp1xx \
+        -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=your-handle"
+cat > android/keystore.properties <<'EOT'   # git-ignored
+storeFile=/home/you/sp1xx-release.jks
+storePassword=...
+keyAlias=sp1xx
+keyPassword=...
+EOT
+cd android && ./build.sh assembleRelease  # app/build/outputs/apk/release/app-release.apk
+```
+
+Linux binaries: `make install` strips them, and builds record source paths
+relative to the project, so no local directory names end up in them.
+
 Verified on a Samsung Galaxy Tab S9 FE (Android 16) through a USB-C dock:
 status, printing (the printer's job log shows the job Completed), grey and
 colour scans at 300 and 600 dpi, and the Print menu (a PDF through the

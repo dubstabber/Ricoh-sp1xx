@@ -3,7 +3,10 @@
 cmake_minimum_required(VERSION 3.22)
 project(sp1xx C)
 
-set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../..)
+get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../.. ABSOLUTE)
+# Record source paths relative to the project (assert messages, debug
+# info), not the build machine's directories.
+add_compile_options(-ffile-prefix-map=${ROOT}/= -ffile-prefix-map=${CMAKE_ANDROID_NDK}=ndk)
 set(SRC ${ROOT}/src)
 set(LIBUSB ${ROOT}/android/third_party/libusb-1.0.30)
 

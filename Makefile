@@ -11,6 +11,7 @@ CFLAGS        ?= -O2 -g
 WARN          := -Wall -Wextra -Wno-deprecated-declarations
 CPPFLAGS      ?=
 LDFLAGS       ?=
+INSTALL_STRIP ?= -s
 
 CUPS_CONFIG   ?= cups-config
 PKG_CONFIG    ?= pkg-config
@@ -28,7 +29,10 @@ BINDIR        ?= $(PREFIX)/bin
 APPDIR        ?= $(PREFIX)/share/applications
 
 B := build
-DEFS := -DHALFTONE_DIR='"$(DATADIR)/halftones"'
+# Source paths are recorded relative to the project (debug info, __FILE__),
+# so binaries do not carry the build machine's directory layout.
+PATHMAP := -ffile-prefix-map=$(CURDIR)=.
+DEFS := -DHALFTONE_DIR='"$(DATADIR)/halftones"' $(PATHMAP)
 
 FILTER  := $(B)/rastertoricohddst
 BACKEND := $(B)/ricohsp
@@ -105,11 +109,11 @@ test: all fake
 
 install: all
 	install -d $(DESTDIR)$(CUPS_SERVERBIN)/filter $(DESTDIR)$(CUPS_SERVERBIN)/backend
-	install -m 0755 $(FILTER) $(DESTDIR)$(CUPS_SERVERBIN)/filter/
-	install -m 0700 $(BACKEND) $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohsp
+	install $(INSTALL_STRIP) -m 0755 $(FILTER) $(DESTDIR)$(CUPS_SERVERBIN)/filter/
+	install $(INSTALL_STRIP) -m 0700 $(BACKEND) $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohsp
 	install -d $(DESTDIR)$(PPDDIR) $(DESTDIR)$(DATADIR)/halftones $(DESTDIR)$(BINDIR)
 	install -m 0644 ppd/out/*.ppd $(DESTDIR)$(PPDDIR)/
-	install -m 0755 $(TOOL) $(DESTDIR)$(BINDIR)/
+	install $(INSTALL_STRIP) -m 0755 $(TOOL) $(DESTDIR)$(BINDIR)/
 	install -d $(DESTDIR)$(UDEVDIR)
 	install -m 0644 udev/60-ricoh-sp1xx.rules $(DESTDIR)$(UDEVDIR)/
 	install -d $(DESTDIR)$(DATADIR)/gui/ricoh_monitor
