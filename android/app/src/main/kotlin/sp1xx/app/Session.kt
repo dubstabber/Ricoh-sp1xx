@@ -53,6 +53,16 @@ object Session {
     var op: Op? = null
         private set
 
+    /**
+     * The title of a cancelled job that the printer still holds: it was cut
+     * off while the printer took no data (out of paper, jam). Its end is
+     * sent as soon as the printer takes data again (after Stop on the
+     * printer); new print jobs wait for that, or the printer would read
+     * them as the cut page's image data.
+     */
+    var leftover: String? = null
+        private set
+
     /** Shared files a running print still reads (read on other threads). */
     @Volatile var activeDocDir: File? = null
         private set
@@ -131,7 +141,13 @@ object Session {
         connecting = null
         val p = printer
         printer = null
+        if (leftover != null) { // off or unplugged: a held job is no longer ours to end
+            leftover = null
+            printMessage = if (printMessage == LEFTOVER_MESSAGE) "Cancelled."
+            else printMessage.removeSuffix(LEFTOVER_HINT)
+        }
         if (p != null) usb.execute { p.close() }
+        updateBusy()
         changed()
     }
 
@@ -149,12 +165,12 @@ object Session {
         onDone: ((Int, String) -> Unit)? = null,
     ): Boolean {
         val p = printer ?: return false
-        if (op != null) return false
+        if (op != null || leftover != null) return false
         val o = Op(Kind.PRINT, title)
         op = o
         activeDocDir = docDir
         printMessage = ""
-        BusyService.start(app, "Printing $title")
+        updateBusy()
         changed()
         val spool = File(app.cacheDir, "spool-${System.nanoTime()}.bin")
         work.execute {
@@ -163,17 +179,27 @@ object Session {
                     p.print(title, source, options, spool, o.cancel) { n, total -> o.page = n; o.pages = total }
                 }
             }
+            val held = runCatching { p.streamOpen() }.getOrDefault(false)
             main.post {
                 op = null
                 activeDocDir = null
-                BusyService.stop(app)
-                printMessage = result.fold({ r ->
+                if (held && printer === p) {
+                    leftover = title
+                    scheduleEnd(p)
+                }
+                updateBusy()
+                val base = result.fold({ r ->
                     when (r.code) {
                         0 -> "Sent to the printer (${r.pages} page${if (r.pages == 1L) "" else "s"})."
                         1 -> "Cancelled." + if (r.message.isEmpty()) "" else " ${r.message}"
                         else -> "Printing failed: ${r.message.ifEmpty { "unknown error" }}"
                     }
                 }, { "Printing failed: ${it.message ?: it}" })
+                printMessage = when {
+                    leftover == null -> base
+                    result.getOrNull()?.code == 1 -> LEFTOVER_MESSAGE
+                    else -> base + LEFTOVER_HINT
+                }
                 val r = result.getOrNull()
                 onDone?.invoke(r?.code ?: -1, r?.message ?: (result.exceptionOrNull()?.message ?: ""))
                 changed()
@@ -189,7 +215,7 @@ object Session {
         val o = Op(Kind.SCAN, "Scan")
         op = o
         scanMessage = ""
-        BusyService.start(app, "Scanning…")
+        updateBusy()
         changed()
         work.execute {
             val result = runCatching {
@@ -201,7 +227,7 @@ object Session {
             }
             main.post {
                 op = null
-                BusyService.stop(app)
+                updateBusy()
                 result.onSuccess { r ->
                     if (r == null) scanMessage = "Scan cancelled."
                     else {
@@ -214,6 +240,53 @@ object Session {
         }
         return true
     }
+
+    /** Retries sending the end of the [leftover] job every few seconds. */
+    private fun scheduleEnd(p: Printer) {
+        main.postDelayed({
+            if (leftover == null || printer !== p) return@postDelayed
+            usb.execute {
+                val r = runCatching { p.endStream(END_TRY_MS) }.getOrDefault(Printer.END_ERROR)
+                if (BuildConfig.DEBUG) android.util.Log.d("sp1xx", "endStream -> $r")
+                main.post {
+                    if (leftover == null || printer !== p) return@post
+                    if (r != Printer.END_SENT && r != Printer.END_BY_PRINTER) {
+                        scheduleEnd(p)
+                        return@post
+                    }
+                    leftover = null
+                    printMessage = if (printMessage != LEFTOVER_MESSAGE) printMessage.removeSuffix(LEFTOVER_HINT)
+                    else if (r == Printer.END_SENT) "Cancelled. The job has ended on the printer."
+                    else "Cancelled. The printer has cleared the job."
+                    updateBusy()
+                    changed()
+                }
+            }
+        }, END_RETRY_MS)
+    }
+
+    private var busyText: String? = null
+
+    /** Keeps the foreground notification up while there is something to do. */
+    private fun updateBusy() {
+        val o = op
+        val text = when {
+            o?.kind == Kind.PRINT -> "Printing ${o.title}"
+            o?.kind == Kind.SCAN -> "Scanning…"
+            leftover != null -> "Part of an earlier job is still on the printer: press Stop on the printer"
+            else -> null
+        }
+        if (text == busyText) return
+        busyText = text
+        if (text == null) BusyService.stop(app) else BusyService.start(app, text)
+    }
+
+    private const val END_RETRY_MS = 2000L
+    private const val END_TRY_MS = 1000
+    private const val LEFTOVER_MESSAGE = "Cancelled. The printer took no more data, so part of the job is " +
+        "still on it: press Stop on the printer to clear it (the app then ends the job there)."
+    private const val LEFTOVER_HINT = " Part of the job is still on the printer: press Stop on the printer " +
+        "to clear it (the app then ends the job there)."
 
     /** Cancels the running job (after the page, or [now]) or scan. */
     fun cancel(now: Boolean) {

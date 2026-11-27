@@ -8,7 +8,9 @@ cupstestppd and, when cupsfilter is available, runs the real CUPS chain.
 import json
 import math
 import os
+import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -300,6 +302,54 @@ class Jobs(unittest.TestCase):
             if before_eoj:  # (after EOJ the printer has closed the job)
                 self.assertEqual(lines[-2:], [b"@PJL EOJ", b"\x1b%-12345X"], cut)
 
+    def test_cut_stream_finish_resumes(self):
+        # A printer that stops taking data leaves the end of a cut job half
+        # sent; pjl_finish carries on later, and the printer gets the same
+        # bytes as from one uninterrupted finish.
+        tool = os.path.join(BUILD, "test", "pjlfinish")
+        stream = run_encoder(a6_page(64) + a6_page(200))
+
+        def finish(cut, *step):
+            r = subprocess.run([tool, str(cut)] + [str(s) for s in step],
+                               input=stream, capture_output=True)
+            self.assertEqual(r.returncode, 0, (cut, step))
+            self.assertTrue(r.stdout.startswith(stream[:cut]), (cut, step))
+            return r.stdout
+
+        eoj = stream.index(b"@PJL EOJ")
+        uel = stream.index(b"\x1b%-12345X\r\n", eoj)
+        cuts = set(range(0, 400)) | set(range(eoj - 120, len(stream) + 1))
+        for mark in (stream.index(b"PAGESTATUS=END"),
+                     stream.index(b"PAGESTATUS=START", stream.index(b"PAGESTATUS=END"))):
+            cuts |= set(range(mark - 80, mark + 80))
+        cuts |= set(range(0, len(stream), 997))
+        for cut in sorted(cuts):
+            whole = finish(cut)
+            for step in (1, 7):
+                self.assertEqual(finish(cut, step), whole, (cut, step))
+        # Cut after EOJ: the closing UEL still goes out, completed if split.
+        for cut in (uel, uel + 4, len(stream) - 1, len(stream)):
+            self.assertEqual(finish(cut), stream, cut)
+
+    def test_cut_stream_odd_lines(self):
+        tool = os.path.join(BUILD, "test", "pjlfinish")
+
+        def finish(data, *step):
+            r = subprocess.run([tool, str(len(data))] + [str(s) for s in step],
+                               input=data, capture_output=True)
+            self.assertEqual(r.returncode, 0, step)
+            return r.stdout[len(data):]
+
+        # A title holding a page marker opens no page: only the job ends.
+        header = (b"\x1b%-12345X@PJL\r\n@PJL SET TIMESTAMP=2026/11/27 10:00:00\r\n"
+                  b"@PJL SET FILENAME=PAGESTATUS=START list\r\n")
+        self.assertEqual(finish(header), b"@PJL EOJ\r\n\x1b%-12345X\r\n")
+        # A line longer than the tracker keeps, cut after its CR: resuming
+        # must not send the CR twice.
+        long_line = header + b"@PJL COMMENT " + b"x" * 300 + b"\r"
+        self.assertEqual(finish(long_line, 1), finish(long_line))
+        self.assertTrue(finish(long_line).startswith(b"\n@PJL EOJ"))
+
     def test_manual_duplex_odd(self):
         _, pages, dots = decode(run_encoder(self.pages(3), "-d", "long"))
         self.assertEqual(len(pages), 4)
@@ -583,6 +633,169 @@ class FakePrinter(unittest.TestCase):
         # still following after the prompt: the reason is cleared later
         self.assertLess(err.index("INFO: Front sides printed"),
                         err.rindex("STATE: -com.ricoh-flip-stack-report"))
+
+    # -- a job cut off while the printer takes no data (out of paper) --
+
+    def _cut_job(self, cut, title="cut job"):
+        """Runs a job the fake printer stops taking after `cut` bytes and
+        cancels it: returns the stream, its finisher tail and the env."""
+        stream = run_encoder(a6_page(200) + a6_page(64), "-T", title, "-U", "u")
+        cache = os.path.join(self.tmp.name, "cache")
+        os.makedirs(cache, exist_ok=True)
+        env = dict(self.env, DEVICE_URI="ricohsp://RICOH/SP%20112SU?serial=X000T000000",
+                   CUPS_CACHEDIR=cache, FAKEUSB_STALL_AFTER=str(cut))
+        p = subprocess.Popen([FAKE_BACKEND, "1", "u", "t", "1", ""], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE)
+        self.addCleanup(p.kill)
+        p.stdin.write(stream)
+        p.stdin.close()
+        time.sleep(0.5)
+        p.send_signal(signal.SIGTERM)
+        err = p.stderr.read().decode()
+        p.stderr.close()
+        self.assertEqual(p.wait(timeout=30), 0, err)
+        self.assertIn("Part of the canceled job is still on the printer", err)
+        with open(self.env["FAKEUSB_PRINT"], "rb") as fh:
+            self.assertEqual(fh.read(), stream[:cut])
+        r = subprocess.run([os.path.join(BUILD, "test", "pjlfinish"), str(cut)],
+                           input=stream, capture_output=True)
+        stamp = re.search(rb"@PJL SET TIMESTAMP=([^\r]*)", stream).group(1).decode()
+        del env["FAKEUSB_STALL_AFTER"]
+        env["FAKEUSB_HELD_JOB"] = title + "|" + stamp  # (the log trims it)
+        return stream, r.stdout[cut:], env, os.path.join(cache, "ricohsp-X000T000000.cut")
+
+    def _next_job(self, env, *, cancel=False):
+        job = run_encoder(a6_page(128), "-T", "next job", "-U", "u")
+        p = subprocess.Popen([FAKE_BACKEND, "1", "u", "t", "1", ""], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE)
+        self.addCleanup(p.kill)
+        p.stdin.write(job)
+        p.stdin.close()
+        if cancel:
+            time.sleep(0.5)
+            p.send_signal(signal.SIGTERM)
+        err = p.stderr.read().decode()
+        p.stderr.close()
+        self.assertEqual(p.wait(timeout=60), 0, err)
+        return job, err
+
+    def test_backend_ends_a_cut_job_before_the_next(self):
+        stream = run_encoder(a6_page(200) + a6_page(64), "-T", "cut job", "-U", "u")
+        chunk = stream.index(b"\n", stream.index(b"@PJL SET IMAGELEN=")) + 1
+        for cut in (chunk + 300, stream.index(b"@PJL SET IMAGELEN=") + 9):
+            with open(self.env["FAKEUSB_PRINT"], "wb"):
+                pass
+            stream, tail, env, saved = self._cut_job(cut)
+            self.assertTrue(os.path.exists(saved), cut)
+            job, err = self._next_job(env)  # printer holds it: Processing
+            self.assertIn("Ended the earlier canceled job", err)
+            self.assertFalse(os.path.exists(saved))
+            with open(self.env["FAKEUSB_PRINT"], "rb") as fh:
+                self.assertEqual(fh.read(), stream[:cut] + tail + job, cut)
+
+    def test_backend_drops_a_cut_job_the_printer_ended(self):
+        stream = run_encoder(a6_page(200) + a6_page(64), "-T", "cut job", "-U", "u")
+        cut = stream.index(b"\n", stream.index(b"@PJL SET IMAGELEN=")) + 300
+        # Cancelled (Stop and Start), not listed (power cycle), Error with
+        # the printer idle: nothing may go out before the next job.
+        for extra in ({"FAKEUSB_HELD_STATUS": "1"}, {"FAKEUSB_HELD_JOB": ""},
+                      {"FAKEUSB_HELD_STATUS": "2", "FAKEUSB_CODE": "100001"}):
+            with open(self.env["FAKEUSB_PRINT"], "wb"):
+                pass
+            stream, tail, env, saved = self._cut_job(cut)
+            env.update(extra)
+            job, err = self._next_job(env)
+            self.assertNotIn("Ended the earlier", err, extra)
+            self.assertFalse(os.path.exists(saved), extra)
+            with open(self.env["FAKEUSB_PRINT"], "rb") as fh:
+                self.assertEqual(fh.read(), stream[:cut] + job, extra)
+        # "Error" while the printer is in an error state: a misfeed, the
+        # printer still holds the job, so its end goes out first.
+        with open(self.env["FAKEUSB_PRINT"], "wb"):
+            pass
+        stream, tail, env, saved = self._cut_job(cut)
+        env.update(FAKEUSB_HELD_STATUS="2", FAKEUSB_CODE="101015x2,100001")
+        job, err = self._next_job(env)
+        with open(self.env["FAKEUSB_PRINT"], "rb") as fh:
+            self.assertEqual(fh.read(), stream[:cut] + tail + job)
+
+    def test_backend_keeps_a_cut_job_while_the_printer_takes_no_data(self):
+        stream = run_encoder(a6_page(200) + a6_page(64), "-T", "cut job", "-U", "u")
+        cut = stream.index(b"\n", stream.index(b"@PJL SET IMAGELEN=")) + 300
+        stream, tail, env, saved = self._cut_job(cut)
+        env["FAKEUSB_STALL_AFTER"] = "0"
+        job, err = self._next_job(env, cancel=True)
+        self.assertIn("Part of an earlier canceled job is still on the printer", err)
+        self.assertIn("Job canceled before it was sent", err)
+        self.assertTrue(os.path.exists(saved))
+        with open(self.env["FAKEUSB_PRINT"], "rb") as fh:
+            self.assertEqual(fh.read(), stream[:cut])
+
+    def test_backend_cut_job_with_odd_title_and_planted_files(self):
+        stream = run_encoder(a6_page(200) + a6_page(64), "-T", "cut job ", "-U", "u")
+        cut = stream.index(b"\n", stream.index(b"@PJL SET IMAGELEN=")) + 300
+        victim = os.path.join(self.tmp.name, "victim")
+        with open(victim, "w") as fh:
+            fh.write("keep")
+        cache = os.path.join(self.tmp.name, "cache")
+        os.makedirs(cache, exist_ok=True)
+        saved = os.path.join(cache, "ricohsp-X000T000000.cut")
+        os.symlink(victim, saved + ".new")  # never written through
+        # A title ending in a space: the job log keeps it trimmed.
+        stream, tail, env, saved = self._cut_job(cut, "cut job ")
+        with open(victim) as fh:
+            self.assertEqual(fh.read(), "keep")
+        self.assertFalse(os.path.islink(saved))
+        job, err = self._next_job(env)
+        self.assertIn("Ended the earlier canceled job", err)
+        with open(self.env["FAKEUSB_PRINT"], "rb") as fh:
+            self.assertEqual(fh.read(), stream[:cut] + tail + job)
+        # A link in place of the cut file is not followed, only removed.
+        os.symlink(victim, saved)
+        job2, err = self._next_job(env)
+        self.assertFalse(os.path.lexists(saved))
+        with open(victim) as fh:
+            self.assertEqual(fh.read(), "keep")
+
+    def test_backend_cut_job_survives_a_disconnect(self):
+        stream = run_encoder(a6_page(200) + a6_page(64), "-T", "cut job", "-U", "u")
+        cut = stream.index(b"\n", stream.index(b"@PJL SET IMAGELEN=")) + 300
+        stream, tail, env, saved = self._cut_job(cut)
+        gone = os.path.join(self.tmp.name, "gone")
+        env.update(FAKEUSB_STALL_AFTER="0", FAKEUSB_GONE=gone)
+        # Unplugged while the next job waits: it is retried, the file kept.
+        p = subprocess.Popen([FAKE_BACKEND, "1", "u", "t", "1", ""], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE)
+        self.addCleanup(p.kill)
+        p.stdin.write(run_encoder(a6_page(128)))
+        p.stdin.close()
+        time.sleep(0.5)
+        open(gone, "w").close()
+        err = p.stderr.read().decode()
+        p.stderr.close()
+        self.assertEqual(p.wait(timeout=30), 7, err)  # CUPS_BACKEND_RETRY_CURRENT
+        self.assertIn("Printer was disconnected", err)
+        self.assertTrue(os.path.exists(saved))
+        # Unplugged while a job is being sent: its open stream is kept too.
+        os.unlink(gone)
+        os.unlink(saved)
+        env.pop("FAKEUSB_HELD_JOB")
+        env["FAKEUSB_STALL_AFTER"] = str(cut)
+        p = subprocess.Popen([FAKE_BACKEND, "1", "u", "t", "1", ""], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE)
+        self.addCleanup(p.kill)
+        p.stdin.write(stream)
+        p.stdin.close()
+        time.sleep(0.5)
+        open(gone, "w").close()
+        err = p.stderr.read().decode()
+        p.stderr.close()
+        self.assertEqual(p.wait(timeout=30), 7, err)
+        self.assertTrue(os.path.exists(saved), err)
 
     def test_backend_discovery_and_job(self):
         r = subprocess.run([FAKE_BACKEND], capture_output=True, text=True,

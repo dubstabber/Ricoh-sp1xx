@@ -10,6 +10,12 @@
  *   FAKEUSB_ABSENT  if set, no device is present
  *   FAKEUSB_CODE    status code reply (default 100001)
  *   FAKEUSB_JOB_STATUS  job log status of the job just printed
+ *   FAKEUSB_STALL_AFTER  bulk OUT takes no more data after this many bytes
+ *   FAKEUSB_HELD_JOB     "file|date": a job the printer still holds, listed
+ *                        in the job log before this run's job
+ *   FAKEUSB_HELD_STATUS  its job log status (sequence; default 3 processing)
+ *   FAKEUSB_GONE    a path: once that file exists, transfers fail with
+ *                   LIBUSB_ERROR_NO_DEVICE (unplugged, switched off)
  *                   (both also take a sequence like "102036x3,100013,100001":
  *                   one step per read, the last value stays)
  *   FAKEUSB_DENY    libusb_open fails with LIBUSB_ERROR_ACCESS
@@ -30,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 struct libusb_context {
   int dummy;
@@ -408,10 +415,29 @@ static long seq_next(const char *name, long dflt) {
   return last;
 }
 
+/* FAKEUSB_GONE names a file: once it exists, the device is unplugged. */
+static bool gone(void) {
+  const char *path = getenv("FAKEUSB_GONE");
+  FILE *f = path != NULL ? fopen(path, "r") : NULL;
+
+  if (f != NULL)
+    fclose(f);
+  return f != NULL;
+}
+
 static const unsigned char *job_record(int index) {
   static unsigned char rec[123];
+  const char *held = getenv("FAKEUSB_HELD_JOB");
+  const char *bar = held != NULL ? strchr(held, '|') : NULL;
+
   memset(rec, 0, sizeof(rec));
-  if (index == 0 && last_stamp[0]) {
+  if (bar != NULL && index == (last_stamp[0] ? 1 : 0)) {
+    size_t n = (size_t)(bar - held);
+    memcpy(rec, "user", 4);
+    memcpy(rec + 20, held, n < 80 ? n : 79);
+    memcpy(rec + 102, bar + 1, strlen(bar + 1) < 20 ? strlen(bar + 1) : 19);
+    rec[122] = (unsigned char)seq_next("FAKEUSB_HELD_STATUS", 3);
+  } else if (index == 0 && last_stamp[0]) {
     long st = seq_next("FAKEUSB_JOB_STATUS", 0);
     memcpy(rec, "user", 4);
     memcpy(rec + 20, last_file, strlen(last_file));
@@ -439,6 +465,8 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle *h,
                                         uint16_t value, uint16_t index,
                                         unsigned char *data, uint16_t length,
                                         unsigned int timeout) {
+  if (gone())
+    return LIBUSB_ERROR_NO_DEVICE;
   (void)h;
   (void)timeout;
   logf_("CTRL %02x %02x %04x %04x %u", type, request, value, index, length);
@@ -513,17 +541,30 @@ int LIBUSB_CALL libusb_bulk_transfer(libusb_device_handle *h,
                                      unsigned char endpoint,
                                      unsigned char *data, int length,
                                      int *transferred, unsigned int timeout) {
+  if (gone())
+    return LIBUSB_ERROR_NO_DEVICE;
   const char *path = getenv("FAKEUSB_PRINT");
+  const char *stall = getenv("FAKEUSB_STALL_AFTER");
+  static long sent; /* bulk OUT bytes taken by this process */
+  int rc = 0;
   FILE *f;
 
   (void)h;
-  (void)timeout;
-  if (!(endpoint & 0x80))
+  if (!(endpoint & 0x80) && stall != NULL && sent + length > atol(stall)) {
+    struct timespec pause = {0, 20 * 1000000L}; /* (timeout, shortened) */
+    length = sent < atol(stall) ? (int)(atol(stall) - sent) : 0;
+    rc = LIBUSB_ERROR_TIMEOUT;
+    (void)timeout;
+    nanosleep(&pause, NULL);
+  }
+  if (!(endpoint & 0x80)) {
+    sent += length;
     scan_pjl(data, length);
+  }
   if (!(endpoint & 0x80) && path && (f = fopen(path, "ab")) != NULL) {
     fwrite(data, 1, (size_t)length, f);
     fclose(f);
   }
   *transferred = (endpoint & 0x80) ? 0 : length;
-  return 0;
+  return rc;
 }

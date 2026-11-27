@@ -12,9 +12,11 @@
 
 #include "ddst.h"
 #include "pjlstream.h"
+#include "proto.h"
 #include "render.h"
 #include "session.h"
 #include "spool.h"
+#include "status.h"
 
 #include <android/bitmap.h>
 #include <errno.h>
@@ -44,8 +46,8 @@ typedef struct {
   volatile int pages_sent;         /* pages written (copies included) */
   int usb_error;
   bool claimed;
-  pjl_tracker_t tracker; /* what reached the printer, to end a cut stream */
-  time_t deadline;        /* for ending a cut stream */
+  bool started;    /* job data went out (s->tracker follows the stream) */
+  time_t deadline; /* for ending a cut stream */
   FILE *capture; /* debug: write the stream to a file instead */
   char capture_path[512];
   char error[256];
@@ -65,40 +67,65 @@ static void set_error(job_t *j, const char *fmt, const char *arg) {
     snprintf(j->error, sizeof(j->error), fmt, arg ? arg : "");
 }
 
-/* ddst_out_t sink: bulk OUT, waiting while the printer is busy. */
-static int usb_write(void *ctx, const void *data, size_t length) {
+/*
+ * Bulk OUT for a job, waiting while the printer is busy (printing, out of
+ * paper) until "stop now"; *sent gets the bytes that reached the printer.
+ */
+static int job_write(void *ctx, const void *data, size_t length,
+                     size_t *sent) {
   job_t *j = ctx;
   const unsigned char *b = data;
 
-  while (length > 0) {
+  *sent = 0;
+  while (*sent < length) {
     size_t done = 0;
     int rc;
 
     if (j->abort_now)
       return -1; /* "stop now": printEnd ends the stream */
-    rc = ricoh_usb_write(&j->s->dev, b, length, WRITE_TIMEOUT_MS, &done);
-    pjl_track(&j->tracker, b, done);
-    b += done;
-    length -= done;
+    rc = ricoh_usb_write(&j->s->dev, b + *sent, length - *sent,
+                         WRITE_TIMEOUT_MS, &done);
+    *sent += done;
     j->sent += (long long)done;
     if (rc == 0 || rc == LIBUSB_ERROR_TIMEOUT)
-      continue; /* a timeout: the printer is busy (printing, out of paper) */
+      continue;
     j->usb_error = rc;
     return -1;
   }
   return 0;
 }
 
-/* pjl_finish sink: ignores the cancel flags, gives up at the deadline. */
-static int finish_write(void *ctx, const void *data, size_t length) {
+/* ddst_out_t sink: the job's stream, followed in the session's tracker. */
+static int usb_write(void *ctx, const void *data, size_t length) {
+  job_t *j = ctx;
+  size_t sent = 0;
+  int rc;
+
+  /* An earlier job cut off while the printer took no data must end
+   * first, or the printer reads this job as its image data. (Kotlin
+   * normally waits for Native.endStream instead.) */
+  if (!j->started && pjl_open(&j->s->tracker) &&
+      !pjl_finish(&j->s->tracker, job_write, j))
+    return -1;
+  j->started = true;
+  rc = job_write(j, data, length, &sent);
+  pjl_track(&j->s->tracker, data, sent);
+  return rc;
+}
+
+/* pjl_finish sink after "stop now": ignores the cancel flags, gives up at
+ * the deadline. */
+static int finish_write(void *ctx, const void *data, size_t length,
+                        size_t *sent) {
   job_t *j = ctx;
   const unsigned char *b = data;
 
-  while (length > 0) {
+  *sent = 0;
+  while (*sent < length) {
     size_t done = 0;
-    int rc = ricoh_usb_write(&j->s->dev, b, length, WRITE_TIMEOUT_MS, &done);
-    b += done;
-    length -= done;
+    int rc = ricoh_usb_write(&j->s->dev, b + *sent, length - *sent,
+                             WRITE_TIMEOUT_MS, &done);
+    *sent += done;
     if (rc == 0)
       continue;
     if (rc != LIBUSB_ERROR_TIMEOUT) {
@@ -403,15 +430,15 @@ JNIEXPORT jint JNICALL Java_sp1xx_app_Native_printEnd(JNIEnv *env, jclass cls,
       spool_abort(&j->spool); /* end the job cleanly after a failed page */
     }
   }
-  /* "stop now", also when it came while copies were being sent */
+  /* "stop now", also when it came while copies were being sent. When
+   * the printer takes no data, the stream stays open in the session and
+   * Kotlin sends its end later (Native.endStream). */
   if (j->abort_now && j->capture == NULL && j->usb_error == 0) {
     j->deadline = time(NULL) + 20;
-    if (!pjl_finish(&j->tracker, finish_write, j) && j->usb_error == 0) {
+    if (!pjl_finish(&j->s->tracker, finish_write, j) && j->usb_error == 0) {
       j->error[0] = '\0';
-      set_error(j, "The printer took no more data, so the job could not be "
-                   "ended. To clear it on the printer: press Stop, wait about "
-                   "a minute, then press Start with the tray empty (or switch "
-                   "the printer off and on).%s", NULL);
+      set_error(j, "The printer took no more data, so part of the job is "
+                   "still on the printer.%s", NULL);
     }
   }
   if (j->claimed) {
@@ -513,4 +540,113 @@ JNIEXPORT void JNICALL Java_sp1xx_app_Native_printFree(JNIEnv *env, jclass cls,
     fclose(j->capture);
   free(j->band);
   free(j);
+}
+
+/* ------------------------------------------------ a cut stream's end */
+
+/* True while the printer holds a job of ours whose end did not go out. */
+JNIEXPORT jboolean JNICALL Java_sp1xx_app_Native_streamOpen(JNIEnv *env,
+                                                           jclass cls,
+                                                           jlong session) {
+  session_t *s = (session_t *)(intptr_t)session;
+
+  (void)env;
+  (void)cls;
+  return s != NULL && pjl_open(&s->tracker) ? JNI_TRUE : JNI_FALSE;
+}
+
+typedef struct {
+  session_t *s;
+  unsigned timeout_ms;
+  int error;
+} try_t;
+
+/* pjl_finish sink: goes on while the printer takes data, gives up when it
+ * took none within the timeout. */
+static int try_write(void *ctx, const void *data, size_t length,
+                     size_t *sent) {
+  try_t *t = ctx;
+  const unsigned char *b = data;
+
+  *sent = 0;
+  while (*sent < length) {
+    size_t done = 0;
+    int rc = ricoh_usb_write(&t->s->dev, b + *sent, length - *sent,
+                             t->timeout_ms, &done);
+    *sent += done;
+    if (rc == 0 || (rc == LIBUSB_ERROR_TIMEOUT && done > 0))
+      continue;
+    if (rc != LIBUSB_ERROR_TIMEOUT)
+      t->error = rc;
+    return -1;
+  }
+  return 0;
+}
+
+/*
+ * Tries to send the rest of a cut stream: 0 it went out, 2 the printer
+ * ended the job itself (its job log says Completed or Cancelled, as after
+ * Stop and Start on the printer, or Error with the printer idle: the end
+ * must not be sent into the next job), 1 the printer took no data within
+ * timeout_ms (try again), -1 a USB error. Call it every few seconds and
+ * only while no job or scan runs (Printer.printLock).
+ */
+JNIEXPORT jint JNICALL Java_sp1xx_app_Native_endStream(JNIEnv *env, jclass cls,
+                                                      jlong session,
+                                                      jint timeout_ms) {
+  session_t *s = (session_t *)(intptr_t)session;
+  ricoh_job_t jobs[4];
+  try_t t = {s, timeout_ms > 0 ? (unsigned)timeout_ms : 1000u, 0};
+  int n, rc;
+  bool ended;
+
+  (void)env;
+  (void)cls;
+  if (s == NULL)
+    return -1;
+  if (!pjl_open(&s->tracker))
+    return 0;
+  pthread_mutex_lock(&sp1xx_lock);
+  n = proto_job_log(&s->dev, jobs, 4);
+  pthread_mutex_unlock(&sp1xx_lock);
+  for (int i = 0; i < n; i++)
+    if (proto_job_is(&jobs[i], s->tracker.filename, s->tracker.timestamp)) {
+      int st = jobs[i].status;
+      if (st == 2) {
+        /* The SP 112SU logs "Error" on a misfeed and still holds the job
+         * (it goes on once the paper is fixed): it counts only with the
+         * printer idle on two calls in a row, as in the backend's
+         * wait_for_job. */
+        ricoh_status_t ps;
+        bool idle;
+        pthread_mutex_lock(&sp1xx_lock);
+        idle = ricoh_status_query(&s->dev, &ps, false, CLASS_PLAIN) == 0 &&
+               ps.valid && ps.severity == RS_OK;
+        pthread_mutex_unlock(&sp1xx_lock);
+        if (!idle) {
+          s->idle_errors = 0;
+          st = 3; /* a misfeed: the printer still holds the job */
+        } else if (++s->idle_errors < 2) {
+          return 1; /* look again on the next call before trusting it */
+        }
+      } else {
+        s->idle_errors = 0;
+      }
+      if (st != 3) { /* the printer has ended the job */
+        memset(&s->tracker, 0, sizeof(s->tracker));
+        s->idle_errors = 0;
+        return 2;
+      }
+      break;
+    }
+  pthread_mutex_lock(&sp1xx_lock);
+  rc = ricoh_usb_claim(&s->dev);
+  pthread_mutex_unlock(&sp1xx_lock);
+  if (rc != 0)
+    return -1;
+  ended = pjl_finish(&s->tracker, try_write, &t);
+  pthread_mutex_lock(&sp1xx_lock);
+  ricoh_usb_release(&s->dev);
+  pthread_mutex_unlock(&sp1xx_lock);
+  return ended ? 0 : t.error != 0 ? -1 : 1;
 }

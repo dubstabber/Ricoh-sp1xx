@@ -6,6 +6,7 @@
 #ifndef SP1XX_SESSION_H
 #define SP1XX_SESSION_H
 
+#include "pjlstream.h"
 #include "ricohusb.h"
 
 #include <jni.h>
@@ -15,6 +16,14 @@
 typedef struct {
   libusb_context *ctx;
   ricoh_dev_t dev;
+  /*
+   * Where the printer is in our print stream, across jobs: open after a
+   * job was cut off while the printer took no data, until its end goes
+   * out (Native.endStream). Bulk writes run one at a time (Kotlin's
+   * Printer.printLock), so they need no lock here.
+   */
+  pjl_tracker_t tracker;
+  int idle_errors; /* endStream calls in a row: job log "Error", printer idle */
 } session_t;
 
 /*

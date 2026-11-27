@@ -72,6 +72,10 @@ typedef struct {
   int status; /* 0 completed 1 cancelled 2 error 3 processing */
 } ricoh_job_t;
 int proto_job_log(ricoh_dev_t *dev, ricoh_job_t *jobs, int max);
+/* Whether a job-log entry is the job sent with these PJL FILENAME and
+ * TIMESTAMP values, compared as the printer keeps them (80 bytes of
+ * printable ASCII, trailing spaces trimmed). */
+bool proto_job_is(const ricoh_job_t *j, const char *file, const char *date);
 const char *proto_job_status_name(int status);
 
 /* Fax log (SF: GET 0xB7 count, 0xC4 records). */

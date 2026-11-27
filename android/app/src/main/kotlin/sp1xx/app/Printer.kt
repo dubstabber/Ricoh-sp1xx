@@ -8,6 +8,8 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * An open Ricoh SP 1xx printer. Calls block on USB: use them from a worker
@@ -35,7 +37,7 @@ class Printer private constructor(
         @Volatile var level = 0
     }
 
-    private val printLock = Any() // held for a whole job or scan
+    private val printLock = ReentrantLock() // held for a whole job or scan
     private val jobLock = Any()   // guards the running native job/scan handles
     private var job = 0L
     private var jobToken: CancelToken? = null
@@ -54,7 +56,7 @@ class Printer private constructor(
     fun print(
         title: String, source: PageSource, options: PrintOptions, spool: File,
         cancel: CancelToken, progress: (page: Int, pages: Int) -> Unit,
-    ): PrintResult = synchronized(printLock) {
+    ): PrintResult = printLock.withLock {
         if (cancel.level != 0) return PrintResult(1, "", "", 0) // canceled before it began
         val session = handle
         if (session == 0L) throw IOException("The printer is not connected.")
@@ -131,7 +133,7 @@ class Printer private constructor(
      * the lines read so far and the lines expected.
      */
     fun scan(color: Boolean, dpi: Int, cancel: CancelToken, progress: (Int, Int) -> Unit): Scan =
-        synchronized(printLock) {
+        printLock.withLock {
             val session = handle
             if (session == 0L) throw IOException("The printer is not connected.")
             val width = Native.scanPixels(dpi)
@@ -171,6 +173,31 @@ class Printer private constructor(
             Scan(buffer, width, rows, color, dpi, canceled)
         }
 
+    /**
+     * True when the last job was cut off while the printer took no data:
+     * the printer still holds it, and its end goes out with [endStream].
+     */
+    fun streamOpen(): Boolean = printLock.withLock {
+        handle != 0L && Native.streamOpen(handle)
+    }
+
+    /**
+     * Tries to send the end of a job cut off while the printer took no data
+     * (the printer reads data again after Stop, or once it has paper):
+     * [END_SENT], [END_BY_PRINTER] (its job log shows it ended the job, as
+     * after Stop and Start: nothing must be sent then), [END_WAIT] (no data
+     * taken within [timeoutMs], or a job or scan runs) or [END_ERROR].
+     */
+    fun endStream(timeoutMs: Int): Int {
+        if (!printLock.tryLock()) return END_WAIT
+        try {
+            val session = handle
+            return if (session == 0L) END_ERROR else Native.endStream(session, timeoutMs)
+        } finally {
+            printLock.unlock()
+        }
+    }
+
     /** Asks the scan of [token] to stop after the current block of lines. */
     fun cancelScan(token: CancelToken) {
         token.level = 1
@@ -185,7 +212,7 @@ class Printer private constructor(
             if (job != 0L) Native.printCancel(job, true)
             if (scanHandle != 0L) Native.scanCancel(scanHandle)
         }
-        synchronized(printLock) { // then wait for it to end
+        printLock.withLock { // then wait for it to end
             synchronized(this) {
                 if (handle != 0L) {
                     Native.close(handle)
@@ -198,6 +225,10 @@ class Printer private constructor(
 
     companion object {
         private const val TAG = "sp1xx"
+        const val END_SENT = 0
+        const val END_WAIT = 1
+        const val END_BY_PRINTER = 2
+        const val END_ERROR = -1
         const val VENDOR_ID = 0x05ca
         private val PRODUCT_IDS = setOf(0x0447, 0x0448, 0x0449)
 

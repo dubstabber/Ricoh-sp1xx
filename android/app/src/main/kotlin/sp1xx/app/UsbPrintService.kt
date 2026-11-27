@@ -176,6 +176,10 @@ class UsbPrintService : PrintService() {
             else "Waiting for the current job")
             return
         }
+        if (Session.leftover != null) { // pump() runs again once it has ended
+            a.job.setStatus("Waiting: part of an earlier job is still on the printer. Press Stop on the printer.")
+            return
+        }
         if (Session.printer == null) {
             if (Session.connecting != null) {
                 a.job.setStatus("Connecting to the printer")
@@ -299,7 +303,7 @@ class UsbPrintService : PrintService() {
             val permitted = usb.hasPermission(device)
             val status = when {
                 !permitted -> PrinterInfo.STATUS_UNAVAILABLE
-                Session.op != null -> PrinterInfo.STATUS_BUSY
+                Session.op != null || Session.leftover != null -> PrinterInfo.STATUS_BUSY
                 else -> PrinterInfo.STATUS_IDLE
             }
             val info = PrinterInfo.Builder(id, "Ricoh ${modelName(device)}", status)

@@ -45,6 +45,15 @@ internal object Native {
 
     @JvmStatic external fun printFree(job: Long)
 
+    /** True while the printer holds a job of ours whose end did not go out. */
+    @JvmStatic external fun streamOpen(handle: Long): Boolean
+
+    /**
+     * Sends the rest of that job: 0 sent, 2 the printer ended the job
+     * itself, 1 it took no data within [timeoutMs], -1 a USB error.
+     */
+    @JvmStatic external fun endStream(handle: Long, timeoutMs: Int): Int
+
     // ---- scanning (scan_jni.c) ----
 
     /** Claims the scanner and starts a scan (300 or 600 dpi); throws IOException. */

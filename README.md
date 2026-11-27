@@ -82,6 +82,13 @@ New features ported from the Windows driver:
   printed, so a CUPS job stays active while the printer waits for the stack
   to be turned over and reports whether the printer completed, cancelled or
   failed it.
+* **Cancel while the printer is stuck** (out of paper, misfeed): the
+  backend stops within CUPS's kill delay and keeps the cut stream's
+  position in `/var/cache/cups/ricohsp-SERIAL.cut`; the printer still holds
+  the job (E1). The next job sends the rest of it first, as soon as the
+  printer takes data: it shows "press Stop on the printer", and after Stop
+  the printer cancels the old job and the new one follows. If the printer
+  ended the job itself (Stop then Start, a power cycle), nothing is sent.
 
 ## Installing
 
@@ -223,9 +230,11 @@ commands, opened through Android's USB permission system with libusb.
   come from the app's own print settings (Android's dialog has no
   resolution control).
   Cancel there stops after the current page, or at once if the page does
-  not end within 10 s (printer out of paper). A job stopped while the
-  printer takes no data stays on the printer (E1): press Stop, wait about a
-  minute, then Start with the tray empty, or switch the printer off and on. Android asks once "Use SP 1xx
+  not end within 10 s (printer out of paper). If the printer had stopped
+  taking data, the rest of the job stays on it (E1) and the app's
+  notification says so: press Stop on the printer, and the app sends the
+  job's end so the printer cancels it at once; new print jobs wait until
+  then. (E1 stays while the tray is empty: load paper, or press Start.) Android asks once "Use SP 1xx
   Printer?". The app must have been allowed to use the printer (open it once
   after plugging the printer in). Jobs wait for a running scan or app job.
 * **Status**: toner, tray paper, counters, firmware, the printer's job log.

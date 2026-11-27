@@ -116,8 +116,9 @@ class PrintPanel(private val activity: Activity) {
         val o = Session.op
         val printing = o?.kind == Session.Kind.PRINT
         val connected = Session.printer != null
-        printButton.isEnabled = connected && o == null && !loading && doc != null
-        testButton.isEnabled = connected && o == null
+        val free = connected && o == null && Session.leftover == null
+        printButton.isEnabled = free && !loading && doc != null
+        testButton.isEnabled = free
         cancelButton.visibility = if (printing) View.VISIBLE else View.GONE
         val level = o?.cancel?.level ?: 0
         cancelButton.text = if (level == 0) "Cancel" else "Stop now"

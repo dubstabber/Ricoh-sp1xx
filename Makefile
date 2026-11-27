@@ -69,7 +69,7 @@ $(B)/test/ricoh-sp1xx: $(B)/tool.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(
 # The test backend follows jobs with a short poll interval.
 $(B)/test/backend.o: src/backend.c src/*.h | $(B)
 	mkdir -p $(B)/test
-	$(CC) $(CPPFLAGS) $(DEFS) -DJOB_POLL_MS=50 $(CUPS_CFLAGS) $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(DEFS) -DJOB_POLL_MS=50 -DCANCEL_CUT_S=1 -DCANCEL_END_S=2 $(CUPS_CFLAGS) $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
 
 $(B)/test/ricohsp: $(B)/test/backend.o $(B)/pjlstream.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(FAKE)
 	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS)

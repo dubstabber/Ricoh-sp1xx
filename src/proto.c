@@ -222,6 +222,14 @@ const char *proto_counter_label(int i, ricoh_class_t k) {
 
 static int s16(const unsigned char *p) { return (int16_t)(p[0] | (p[1] << 8)); }
 
+bool proto_job_is(const ricoh_job_t *j, const char *file, const char *date) {
+  char f[sizeof(j->file)], d[sizeof(j->date)];
+
+  field(f, sizeof(f), (const unsigned char *)file, 80);
+  field(d, sizeof(d), (const unsigned char *)date, 20);
+  return d[0] != '\0' && !strcmp(j->date, d) && !strcmp(j->file, f);
+}
+
 int proto_job_log(ricoh_dev_t *dev, ricoh_job_t *jobs, int max) {
   unsigned char count, rec[123], first[123];
   int n = proto_get(dev, 0xA9, 0, &count, 1), out = 0;
