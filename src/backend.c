@@ -191,8 +191,10 @@ static void finish_stream(ricoh_dev_t *dev, tracker_t *t) {
   finish_ctx_t f = {dev, time(NULL) + 20};
 
   if (!pjl_finish(t, finish_write, &f))
-    fprintf(stderr, "WARNING: Could not end the canceled job cleanly; the "
-                    "printer discards it after its I/O timeout.\n");
+    fprintf(stderr, "WARNING: The printer took no more data, so the canceled "
+                    "job could not be ended. To clear it on the printer: press "
+                    "Stop, wait about a minute, then press Start with the tray "
+                    "empty (or switch the printer off and on).\n");
 }
 
 static ricoh_status_t last_status;

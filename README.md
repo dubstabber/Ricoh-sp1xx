@@ -223,7 +223,9 @@ commands, opened through Android's USB permission system with libusb.
   come from the app's own print settings (Android's dialog has no
   resolution control).
   Cancel there stops after the current page, or at once if the page does
-  not end within 10 s (printer out of paper). Android asks once "Use SP 1xx
+  not end within 10 s (printer out of paper). A job stopped while the
+  printer takes no data stays on the printer (E1): press Stop, wait about a
+  minute, then Start with the tray empty, or switch the printer off and on. Android asks once "Use SP 1xx
   Printer?". The app must have been allowed to use the printer (open it once
   after plugging the printer in). Jobs wait for a running scan or app job.
 * **Status**: toner, tray paper, counters, firmware, the printer's job log.

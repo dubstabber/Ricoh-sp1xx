@@ -10,6 +10,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.print.PrintAttributes
 import android.print.PrinterCapabilitiesInfo
 import android.print.PrinterId
@@ -52,7 +53,10 @@ class UsbPrintService : PrintService() {
      */
     private val forceCancel = Runnable {
         val a = active
-        if (a != null && a.running && a.cancelRequests > 0) Session.cancel(now = true)
+        if (a != null && a.running && a.cancelRequests > 0) {
+            Log.i(TAG, "${a.job.id}: the page did not end after the cancel, stopping at once")
+            Session.cancel(now = true)
+        }
     }
 
     private val ticker = object : Runnable {
@@ -104,6 +108,7 @@ class UsbPrintService : PrintService() {
         val a = active
         if (a != null && a.job.id == printJob.id) {
             a.cancelRequests++
+            Log.i(TAG, "${printJob.id}: cancel requested (${a.cancelRequests}), running=${a.running}")
             if (a.running) {
                 Session.cancel(now = a.cancelRequests > 1) // after the page...
                 main.removeCallbacks(forceCancel)
@@ -230,6 +235,7 @@ class UsbPrintService : PrintService() {
 
     private fun finish(a: Active, code: Int, message: String) {
         if (active !== a) return
+        Log.i(TAG, "${a.job.id}: ended with $code ${message.take(200)}")
         active = null
         main.removeCallbacks(ticker)
         main.removeCallbacks(forceCancel)
@@ -318,6 +324,7 @@ class UsbPrintService : PrintService() {
     }
 
     companion object {
+        private const val TAG = "sp1xx"
         private const val LOCAL_ID = "usb-ricoh-sp1xx"
         private const val RES_1200 = "1200x600"
         private const val MAX_COPIES = 999 // PJL COPIES and the spooler's limit

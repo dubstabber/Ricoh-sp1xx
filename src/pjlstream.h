@@ -2,7 +2,9 @@
  * Following a DDST print stream byte by byte, so that a stream cut off
  * anywhere (cancel, write error) can be ended at a valid point: the
  * printer otherwise reads what follows an unfinished IMAGELEN chunk as
- * image data and drops the job only after its I/O timeout.
+ * image data. A job cut off for good stays on the printer while it waits
+ * for paper (seen on an SP 112SU: Stop then cancels for 60 s and returns
+ * to "out of paper"; Start then clears it).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */

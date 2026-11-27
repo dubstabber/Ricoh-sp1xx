@@ -408,8 +408,10 @@ JNIEXPORT jint JNICALL Java_sp1xx_app_Native_printEnd(JNIEnv *env, jclass cls,
     j->deadline = time(NULL) + 20;
     if (!pjl_finish(&j->tracker, finish_write, j) && j->usb_error == 0) {
       j->error[0] = '\0';
-      set_error(j, "Could not end the job cleanly; the printer drops it "
-                   "after its I/O timeout.%s", NULL);
+      set_error(j, "The printer took no more data, so the job could not be "
+                   "ended. To clear it on the printer: press Stop, wait about "
+                   "a minute, then press Start with the tray empty (or switch "
+                   "the printer off and on).%s", NULL);
     }
   }
   if (j->claimed) {
