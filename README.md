@@ -15,6 +15,7 @@ utility (notes in [`re/notes/`](re/notes)).
 | PPDs for 9 models | SP 110/111/112, SU and SF variants; all Windows paper sizes the printer can feed |
 | `ricoh-sp1xx` (CLI) | Status, toner, counters, job log, printer settings and test pages, with `--json` output |
 | `ricoh-monitor` (GUI) | Replacement for Smart Organizing Monitor (PySide6), with a Scan tab for the SU/SF flatbed |
+| Android app (`android/`) | Print and scan from a phone or tablet over USB OTG, plus status |
 | `ddst-encode` | Encodes PBM/PGM/PPM pages into a print stream (testing, printing without CUPS) |
 | `tests/hw/calibration.py` | Print-and-scan tone calibration using the printer's own scanner |
 
@@ -197,6 +198,52 @@ pauses while the scanner runs.
 300 dpi, 8 at 600 dpi), so `scanimage --format=png` fails with a truncated
 file; the Scan tab reads scanimage's PNM output and keeps the rows that
 arrived (the last ~0.3 mm of the glass).
+
+## Android app
+
+`android/` is an Android app for printing and scanning with the printer
+plugged straight into a phone or tablet (USB OTG cable or adapter, or a
+USB-C dock), without a computer. It needs Android 10 or newer with USB host
+support. It runs the same C code as the desktop driver: the print pipeline
+(tone correction, halftoning, JBIG stream, copies) and the `ricoh-sp1xx`
+commands, opened through Android's USB permission system with libusb.
+
+* **Print** PDFs and photos shared or opened to "SP 1xx Printer": paper
+  size, 600 or 1200 × 600 dpi, halftone, paper type, copies, toner save; a
+  built-in test page; Cancel after the current page or Stop now (the job is
+  still ended cleanly for the printer).
+* **Scan** in grey or colour at 300 or 600 dpi to PNG (8-bit grey with the
+  resolution), JPEG or PDF in `Pictures/` or `Documents/SP 1xx Printer`, and
+  share the result. The scanner protocol is that of SANE's `ricoh2` backend,
+  without its USB reset.
+* **Android's Print menu**: the printer appears as "Ricoh SP 112SU" (USB)
+  in the Print dialog of any app that can print (browsers, photo and office
+  apps...), also when the app itself is closed. Paper size and copies are
+  chosen in that dialog; resolution, halftone, paper type and toner save
+  come from the app's own print settings (Android's dialog has no
+  resolution control).
+  Cancel there stops after the current page, or at once if the page does
+  not end within 10 s (printer out of paper). Android asks once "Use SP 1xx
+  Printer?". The app must have been allowed to use the printer (open it once
+  after plugging the printer in). Jobs wait for a running scan or app job.
+* **Status**: toner, tray paper, counters, firmware, the printer's job log.
+* Jobs and scans keep running in the background (a foreground service with
+  a notification while they run).
+
+Build (downloads libusb and jbigkit, checks their SHA-256):
+
+```sh
+cd android
+./build.sh            # needs the Android SDK/NDK in ~/Android/Sdk and JDK 17/21
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Verified on a Samsung Galaxy Tab S9 FE (Android 16) through a USB-C dock:
+status, printing (the printer's job log shows the job Completed), grey and
+colour scans at 300 and 600 dpi, and the Print menu (a PDF through the
+system print dialog, decoded page by page, and an image printed on paper
+from Fossify Gallery with the app not running, checked by scanning it). Not there yet:
+two-sided printing from the app, printer settings.
 
 ## Development
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ricoh (0x05ca) SP 110/111/112, SU and SF models (0x0447-0x0449). -->
+<resources>
+    <usb-device vendor-id="1482" product-id="1095" />
+    <usb-device vendor-id="1482" product-id="1096" />
+    <usb-device vendor-id="1482" product-id="1097" />
+</resources>

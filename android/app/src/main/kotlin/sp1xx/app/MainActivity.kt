@@ -1,0 +1,480 @@
+package sp1xx.app
+
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONObject
+import java.text.DateFormat
+import java.util.Date
+
+/**
+ * The app's screen: printer status, printing and scanning. The connection
+ * and running jobs live in [Session]; this screen shows them.
+ */
+class MainActivity : Activity() {
+
+    private lateinit var usb: UsbManager
+    private val main = Handler(Looper.getMainLooper())
+
+    private var pending: UsbDevice? = null // permission asked for
+    private var denied = false             // access refused: wait for Retry or replug
+    private var resumed = false
+    private var busy = 0                   // queries in flight
+    private var destroyed = false
+    private var shownGeneration = -1       // connection whose details are shown
+    private var shownScan = false          // a scan was running at the last render
+    private var shownPrint = false         // a print job was running at the last render
+
+    // views
+    private lateinit var header: TextView
+    private lateinit var dot: View
+    private lateinit var statusTitle: TextView
+    private lateinit var statusDetail: TextView
+    private lateinit var tonerBar: ProgressBar
+    private lateinit var tonerText: TextView
+    private lateinit var paperText: TextView
+    private lateinit var counterText: TextView
+    private lateinit var actionButton: Button
+    private lateinit var infoBox: LinearLayout
+    private lateinit var countersBox: LinearLayout
+    private lateinit var jobsBox: LinearLayout
+    private lateinit var updated: TextView
+    private lateinit var printPanel: PrintPanel
+    private lateinit var scanPanel: ScanPanel
+
+    private val poll = Runnable { tick() }
+    private val refreshToken = Any() // delayed refreshes, removed in onDestroy
+    private val onSession: () -> Unit = { render() }
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val device = intent.usbDevice() ?: return
+            when (intent.action) {
+                ACTION_PERMISSION -> {
+                    pending = null
+                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                        denied = false
+                        Session.connect(device)
+                    } else {
+                        denied = true
+                        showDenied()
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> if (Printer.isPrinter(device)) {
+                    denied = false // a new plug-in: ask again
+                    if (resumed) findPrinter()
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        usb = getSystemService(UsbManager::class.java)
+        Session.init(this)
+        setContentView(buildViews())
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+        }
+        if (Build.VERSION.SDK_INT >= 33)
+            registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+        else
+            registerReceiver(receiver, filter)
+        Session.listen(onSession)
+        // a recreated screen does not handle its original share or plug-in again
+        if (savedInstanceState == null) handleIntent(intent)
+        render()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        if (Session.printer == null) findPrinter() else refreshAll()
+        main.removeCallbacks(poll)
+        main.postDelayed(poll, POLL_MS)
+    }
+
+    override fun onPause() {
+        resumed = false
+        main.removeCallbacks(poll)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        Session.unlisten(onSession)
+        printPanel.destroy()
+        scanPanel.destroy()
+        unregisterReceiver(receiver)
+        main.removeCallbacks(poll)
+        main.removeCallbacksAndMessages(refreshToken)
+        // The connection and any running job stay with Session.
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ USB
+
+    private fun handleIntent(intent: Intent?) {
+        if (BuildConfig.DEBUG) intent?.getStringExtra(DebugPrint.EXTRA)?.let {
+            DebugPrint.start(this, it)
+            return
+        }
+        if (intent != null && printPanel.handle(intent)) return // a shared document
+        // Started by plugging in the printer: Android already granted access.
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            val device = intent.usbDevice()
+            if (device != null && Printer.isPrinter(device)) {
+                denied = false
+                if (usb.hasPermission(device)) Session.connect(device) else findPrinter()
+            }
+        }
+    }
+
+    private fun findPrinter() {
+        if (Session.printer != null || Session.connecting != null) return
+        val device = usb.deviceList.values.firstOrNull(Printer::isPrinter)
+        when {
+            device == null -> showMessage("No printer connected",
+                "Connect the printer to this device with a USB OTG cable or adapter " +
+                    "and switch it on.", "offline", null)
+            usb.hasPermission(device) -> Session.connect(device)
+            denied -> showDenied()
+            pending == null -> askPermission(device)
+        }
+    }
+
+    private fun askPermission(device: UsbDevice) {
+        pending = device
+        showMessage("Allow access to the printer",
+            "Android asks whether this app may use the printer. Tick \"Use by default\" " +
+                "so it does not ask again next time.", "busy", null)
+        val intent = Intent(ACTION_PERMISSION).setPackage(packageName)
+        val flags = PendingIntent.FLAG_MUTABLE // the system adds the device and the answer
+        usb.requestPermission(device, PendingIntent.getBroadcast(this, 0, intent, flags))
+    }
+
+    private fun showDenied() = showMessage("No access to the printer",
+        "Android did not allow the app to use the printer. Tap Retry, or unplug and " +
+            "reconnect it, and allow access.", "offline", "Retry")
+
+    /** Brings the screen in line with [Session]. */
+    private fun render() {
+        if (destroyed) return
+        printPanel.render()
+        scanPanel.render()
+        val p = Session.printer
+        val scanning = Session.op?.kind == Session.Kind.SCAN
+        when {
+            p != null && shownGeneration != Session.generation -> { // newly connected
+                shownGeneration = Session.generation
+                if (scanning) showMessage("Scanning…", "", "busy", null) else refreshAll()
+            }
+            p != null && scanning -> showMessage("Scanning…", "", "busy", null)
+            p != null && shownScan -> refreshLater(500) // a scan ended
+            p != null && shownPrint && Session.op == null -> { // a job ended: the log shows it
+                refreshLater(3000)
+                refreshLater(30000)
+            }
+            p == null && Session.connecting != null -> showMessage("Connecting…", "", "busy", null)
+            p == null && Session.connectError != null -> {
+                shownGeneration = -1
+                showMessage("Cannot open the printer", Session.connectError!!, "error", "Retry")
+            }
+            p == null && shownGeneration != -1 -> { // it was connected
+                shownGeneration = -1
+                clearDetails()
+                showMessage("Printer disconnected", "Connect the printer again to see its status.",
+                    "offline", null)
+            }
+        }
+        shownScan = scanning
+        shownPrint = Session.op?.kind == Session.Kind.PRINT
+    }
+
+    // ----------------------------------------------------------- data
+
+    private fun refreshLater(ms: Long) = main.postAtTime({ if (resumed && !destroyed) refreshAll() },
+        refreshToken, android.os.SystemClock.uptimeMillis() + ms)
+
+    /** Run commands on the USB thread; deliver results if still current. */
+    private fun query(vararg commands: Array<String>, done: (List<JSONObject>) -> Unit) {
+        val p = Session.printer ?: return
+        val gen = Session.generation
+        busy++
+        Session.usb.execute {
+            val results = commands.map { cmd ->
+                runCatching { p.command(*cmd) }
+                    .getOrElse { JSONObject().put("error", it.message ?: it.toString()) }
+            }
+            main.post {
+                busy--
+                if (gen != Session.generation || destroyed) return@post
+                if (results.any { it.has("error") } && Session.gone(p)) {
+                    Session.disconnect() // unplugged without (or before) the broadcast
+                    findPrinter()
+                    return@post
+                }
+                if (Session.op?.kind == Session.Kind.SCAN) return@post // keep "Scanning…"
+                done(results)
+            }
+        }
+    }
+
+    private fun refreshAll() {
+        if (Session.op?.kind == Session.Kind.SCAN || busy > 0) return // no queries while scanning
+        query(arrayOf("info"), arrayOf("status"), arrayOf("counters"), arrayOf("joblog")) { r ->
+            showInfo(r[0])
+            showStatus(r[1])
+            showCounters(r[2])
+            showJobs(r[3])
+        }
+    }
+
+    /** Every 5 s: one status query at a time, or look for the printer. */
+    private fun tick() {
+        main.removeCallbacks(poll)
+        if (!resumed) return
+        if (Session.printer == null) findPrinter()
+        else if (busy == 0 && Session.op?.kind != Session.Kind.SCAN)
+            query(arrayOf("status")) { showStatus(it[0]) }
+        main.postDelayed(poll, POLL_MS)
+    }
+
+    // ------------------------------------------------------------ views
+
+    private fun showStatus(st: JSONObject) {
+        val error = st.optString("error")
+        if (error.isNotEmpty()) {
+            showMessage("Cannot read the printer status", error, "offline", "Retry")
+            return
+        }
+        showMessage(st.optString("title", "?"), st.optString("detail").replace("\\n", "\n"),
+            st.optString("severity", "info"), "Refresh")
+        val toner = st.optJSONObject("toner")
+        val percent = toner?.optInt("percent", -1) ?: -1
+        tonerBar.progress = if (percent >= 0) percent else 0
+        tonerText.text = toner?.optString("text").orEmpty().ifEmpty { "unknown" }
+        val paper = st.optJSONObject("paper")
+        paperText.text = listOf(paper?.optString("size"), paper?.optString("type"))
+            .filter { !it.isNullOrEmpty() }.joinToString(", ").ifEmpty { "—" }
+        val total = st.optJSONObject("counters")?.optLong("total", -1) ?: -1
+        counterText.text = if (total >= 0) "$total pages" else "—"
+        updated.text = "Updated " + DateFormat.getTimeInstance().format(Date())
+    }
+
+    private fun showInfo(info: JSONObject) {
+        infoBox.removeAllViews()
+        val fields = info.optJSONArray("fields") ?: return
+        val name = "${info.optString("model")}  ·  serial ${info.optString("serial")}"
+        header.text = name
+        for (i in 0 until fields.length()) {
+            val f = fields.optJSONArray(i) ?: continue
+            infoBox.addView(row(f.optString(0), f.optString(1)))
+        }
+    }
+
+    private fun showCounters(c: JSONObject) {
+        countersBox.removeAllViews()
+        val list = c.optJSONArray("counters") ?: return
+        for (i in 0 until list.length()) {
+            val o = list.optJSONObject(i) ?: continue
+            countersBox.addView(row(o.optString("label"), o.optLong("value").toString()))
+        }
+    }
+
+    private fun showJobs(log: JSONObject) {
+        jobsBox.removeAllViews()
+        val error = log.optString("error")
+        if (error.isNotEmpty()) {
+            jobsBox.addView(text("Cannot read the job log: $error", 14f))
+            return
+        }
+        val jobs = log.optJSONArray("jobs")
+        if (jobs == null || jobs.length() == 0) {
+            jobsBox.addView(text("No jobs recorded.", 14f))
+            return
+        }
+        for (i in 0 until jobs.length()) {
+            val j = jobs.optJSONObject(i) ?: continue
+            val pages = j.optInt("pages")
+            jobsBox.addView(row(
+                j.optString("file").ifEmpty { "(no name)" },
+                "${j.optString("status")} · $pages page${if (pages == 1) "" else "s"}\n" +
+                    "${j.optString("date")} · ${j.optString("user")}"))
+        }
+    }
+
+    private fun showMessage(title: String, detail: String, severity: String, action: String?) {
+        statusTitle.text = title
+        statusDetail.text = detail
+        statusDetail.visibility = if (detail.isEmpty()) View.GONE else View.VISIBLE
+        (dot.background as GradientDrawable).setColor(severityColor(severity))
+        actionButton.text = action ?: ""
+        actionButton.visibility = if (action == null) View.GONE else View.VISIBLE
+    }
+
+    private fun clearDetails() {
+        header.text = getString(R.string.app_name)
+        tonerBar.progress = 0
+        tonerText.text = "—"
+        paperText.text = "—"
+        counterText.text = "—"
+        infoBox.removeAllViews()
+        countersBox.removeAllViews()
+        jobsBox.removeAllViews()
+        updated.text = ""
+    }
+
+    private fun onAction() {
+        if (Session.printer != null) {
+            refreshAll()
+        } else {
+            pending = null
+            denied = false
+            findPrinter()
+        }
+    }
+
+    private fun buildViews(): View {
+        val pad = dp(16)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        header = text(getString(R.string.app_name), 20f, bold = true)
+        column.addView(header)
+
+        // status card
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        dot = View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+        }
+        card.addView(dot, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(12) })
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        statusTitle = text("", 22f, bold = true)
+        statusDetail = text("", 15f)
+        texts.addView(statusTitle)
+        texts.addView(statusDetail)
+        card.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        column.addView(card)
+        actionButton = Button(this).apply { setOnClickListener { onAction() } }
+        column.addView(actionButton, LinearLayout.LayoutParams(-2, -2))
+
+        printPanel = PrintPanel(this)
+        column.addView(printPanel.view)
+        scanPanel = ScanPanel(this)
+        column.addView(scanPanel.view)
+
+        column.addView(section("Toner"))
+        tonerBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        column.addView(tonerBar, LinearLayout.LayoutParams(-1, dp(24)))
+        tonerText = text("—", 15f)
+        column.addView(tonerText)
+
+        column.addView(section("Paper (tray setting)"))
+        paperText = text("—", 15f)
+        column.addView(paperText)
+        column.addView(section("Page counter"))
+        counterText = text("—", 15f)
+        column.addView(counterText)
+
+        column.addView(section("Printer information"))
+        infoBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(infoBox)
+        column.addView(section("Counters"))
+        countersBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(countersBox)
+        column.addView(section("Job log (stored in the printer)"))
+        jobsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(jobsBox)
+
+        updated = text("", 13f).apply { setPadding(0, dp(16), 0, 0) }
+        column.addView(updated)
+        column.addView(text("Printer settings, two-sided printing and Android's Print menu " +
+            "come next.", 13f))
+
+        val scroll = ScrollView(this).apply { addView(column) }
+        if (Build.VERSION.SDK_INT >= 30) {
+            scroll.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or
+                    WindowInsets.Type.displayCutout())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        }
+        showMessage("Looking for the printer…", "", "busy", null)
+        return scroll
+    }
+
+    private fun section(title: String) = text(title, 17f, bold = true).apply {
+        setPadding(0, dp(20), 0, dp(6))
+    }
+
+    private fun row(label: String, value: String): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(3), 0, dp(3))
+            addView(text(label, 15f), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(value, 15f).apply { gravity = Gravity.END },
+                LinearLayout.LayoutParams(0, -2, 1f))
+        }
+
+    private fun text(s: String, sp: Float, bold: Boolean = false) = TextView(this).apply {
+        text = s
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun severityColor(s: String) = Color.parseColor(when (s) {
+        "ok" -> "#2e7d32"
+        "busy", "info" -> "#1565c0"
+        "warning" -> "#ef6c00"
+        "error", "service" -> "#c62828"
+        else -> "#757575"
+    })
+
+    private fun Intent.usbDevice(): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= 33)
+            getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        else
+            @Suppress("DEPRECATION") getParcelableExtra(UsbManager.EXTRA_DEVICE)
+
+    companion object {
+        private const val ACTION_PERMISSION = "sp1xx.app.USB_PERMISSION"
+        private const val POLL_MS = 5000L
+    }
+}

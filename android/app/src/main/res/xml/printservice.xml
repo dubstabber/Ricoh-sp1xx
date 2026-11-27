@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's Print menu: printing to the USB printer from any app. -->
+<print-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="sp1xx.app.MainActivity" />

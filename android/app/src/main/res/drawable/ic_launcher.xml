@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A simple printer glyph. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#1565C0" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M36,26h36v14h-36z M26,44h56a6,6 0 0,1 6,6v22h-12v-8h-40v8h-12v-22a6,6 0 0,1 6,-6z M36,68h36v16h-36z" />
+    <path android:fillColor="#1565C0" android:pathData="M74,50h4v4h-4z" />
+</vector>

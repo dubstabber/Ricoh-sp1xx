@@ -1,0 +1,9 @@
+# Downloaded sources (android/fetch-deps.sh)
+/third_party/
+# Gradle / Android build output and machine-specific files
+.gradle/
+.kotlin/
+build/
+/app/.cxx/
+local.properties
+*.apk
