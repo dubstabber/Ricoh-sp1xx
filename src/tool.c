@@ -11,6 +11,7 @@
 #include "proto.h"
 #include "settings.h"
 #include "status.h"
+#include "toolcmd.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -28,6 +29,7 @@
 static bool as_json = false;
 static json_t J;
 
+#ifndef RICOH_TOOL_LIBRARY
 static void usage(void) {
   fputs(
       "Usage: ricoh-sp1xx [--json] [--serial SERIAL] COMMAND [ARGS]\n"
@@ -52,6 +54,8 @@ static void usage(void) {
       "RICOH_WINDEX and RICOH_INDEX_LOW=1 override GET details.\n",
       stderr);
 }
+
+#endif
 
 static int fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static int fail(const char *fmt, ...) {
@@ -94,6 +98,7 @@ static int usb_fail(int rc, const char *what) {
 
 /* ------------------------------------------------------------------ */
 
+#ifndef RICOH_TOOL_LIBRARY
 static int cmd_list(libusb_context *ctx) {
   ricoh_found_t found[16];
   int n = ricoh_usb_find(ctx, found, 16, false);
@@ -145,6 +150,8 @@ static int cmd_list(libusb_context *ctx) {
   }
   return 0;
 }
+
+#endif
 
 static void emit_status(const ricoh_status_t *st, const ricoh_identity_t *id) {
   const char *size = settings_paper_size_name(st->paper_size);
@@ -233,6 +240,7 @@ static int cmd_status(ricoh_dev_t *dev, const ricoh_identity_t *id) {
   return 0;
 }
 
+#ifndef RICOH_TOOL_LIBRARY
 static volatile sig_atomic_t stop;
 static void on_signal(int s) {
   (void)s;
@@ -291,6 +299,8 @@ static int cmd_watch(ricoh_dev_t *dev, const ricoh_identity_t *id,
   }
   return 0;
 }
+
+#endif
 
 static int cmd_info(ricoh_dev_t *dev, const ricoh_identity_t *id) {
   ricoh_sysinfo_t info;
@@ -797,6 +807,49 @@ static int cmd_raw_get(ricoh_dev_t *dev, const char *req, const char *len) {
   return 0;
 }
 
+/* Commands that work on an open printer; 2 = unknown command/arguments. */
+static int run(ricoh_dev_t *dev, const ricoh_identity_t *id, const char *cmd,
+               int argc, char **argv) {
+  if (!strcmp(cmd, "status"))
+    return cmd_status(dev, id);
+  if (!strcmp(cmd, "info"))
+    return cmd_info(dev, id);
+  if (!strcmp(cmd, "counters"))
+    return cmd_counters(dev, id);
+  if (!strcmp(cmd, "joblog"))
+    return cmd_joblog(dev, id);
+  if (!strcmp(cmd, "schema"))
+    return cmd_schema(dev, id);
+  if (!strcmp(cmd, "get"))
+    return cmd_get(dev, id, argc, argv);
+  if (!strcmp(cmd, "set"))
+    return cmd_set(dev, id, argc, argv);
+  if (!strcmp(cmd, "report") && argc > 0)
+    return cmd_report(dev, id, argv[0]);
+  if (!strcmp(cmd, "write-test"))
+    return cmd_write_test(dev, id);
+  if (!strcmp(cmd, "raw-get") && argc > 1)
+    return cmd_raw_get(dev, argv[0], argv[1]);
+  return 2;
+}
+
+#ifdef RICOH_TOOL_LIBRARY
+int ricoh_tool_json(ricoh_dev_t *dev, FILE *out, int argc, char **argv) {
+  ricoh_identity_t id;
+  int rc;
+
+  as_json = true;
+  json_init(&J, out);
+  proto_sets_sent = 0; /* per command: the "do not repeat" advice */
+  if (argc < 1)
+    return fail("no command");
+  proto_identity(dev, &id);
+  rc = run(dev, &id, argv[0], argc - 1, argv + 1);
+  if (rc == 2)
+    return fail("unknown command or missing arguments: %s", argv[0]);
+  return rc;
+}
+#else
 int main(int argc, char *argv[]) {
   const char *serial = NULL;
   libusb_context *ctx;
@@ -848,33 +901,12 @@ int main(int argc, char *argv[]) {
   }
   proto_identity(&dev, &id);
 
-  if (!strcmp(cmd, "status"))
-    rc = cmd_status(&dev, &id);
-  else if (!strcmp(cmd, "watch"))
+  if (!strcmp(cmd, "watch"))
     rc = cmd_watch(&dev, &id, i < argc ? atoi(argv[i]) : 1);
-  else if (!strcmp(cmd, "info"))
-    rc = cmd_info(&dev, &id);
-  else if (!strcmp(cmd, "counters"))
-    rc = cmd_counters(&dev, &id);
-  else if (!strcmp(cmd, "joblog"))
-    rc = cmd_joblog(&dev, &id);
-  else if (!strcmp(cmd, "schema"))
-    rc = cmd_schema(&dev, &id);
-  else if (!strcmp(cmd, "get"))
-    rc = cmd_get(&dev, &id, argc - i, argv + i);
-  else if (!strcmp(cmd, "set"))
-    rc = cmd_set(&dev, &id, argc - i, argv + i);
-  else if (!strcmp(cmd, "report") && i < argc)
-    rc = cmd_report(&dev, &id, argv[i]);
-  else if (!strcmp(cmd, "write-test"))
-    rc = cmd_write_test(&dev, &id);
-  else if (!strcmp(cmd, "raw-get") && i + 1 < argc)
-    rc = cmd_raw_get(&dev, argv[i], argv[i + 1]);
-  else {
+  else if ((rc = run(&dev, &id, cmd, argc - i, argv + i)) == 2)
     usage();
-    rc = 2;
-  }
   ricoh_usb_close(&dev);
   libusb_exit(ctx);
   return rc;
 }
+#endif

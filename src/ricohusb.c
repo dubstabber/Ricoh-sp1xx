@@ -198,6 +198,50 @@ static bool is_candidate(libusb_device *device, uint16_t *pid) {
   return true;
 }
 
+/* Fill `dev` for an opened printer and optionally claim its interface. */
+static int attach(ricoh_dev_t *dev, libusb_device *device,
+                  libusb_device_handle *h, uint16_t pid, int config,
+                  int iface, int alt, uint8_t out, uint8_t in, const char *sn,
+                  const char *make, const char *model, bool want_claim) {
+  int rc;
+
+  dev->handle = h;
+  dev->pid = pid;
+  dev->bus = libusb_get_bus_number(device);
+  dev->address = libusb_get_device_address(device);
+  dev->config = config;
+  dev->iface = iface;
+  dev->alt = alt;
+  dev->ep_out = out;
+  dev->ep_in = in;
+  snprintf(dev->serial, sizeof(dev->serial), "%s", sn);
+  libusb_set_auto_detach_kernel_driver(h, 1);
+  if (want_claim) {
+    rc = claim(h, iface);
+    if (rc != 0) {
+      libusb_close(h);
+      dev->handle = NULL;
+      return rc;
+    }
+    dev->claimed = true;
+    if (alt != 0)
+      libusb_set_interface_alt_setting(h, iface, alt);
+  }
+  if (ricoh_usb_device_id(dev, dev->device_id, sizeof(dev->device_id)) < 0)
+    dev->device_id[0] = '\0';
+  snprintf(dev->make, sizeof(dev->make), "%s", make);
+  snprintf(dev->model, sizeof(dev->model), "%s", model);
+  if (dev->device_id[0]) {
+    dev->make[0] = dev->model[0] = '\0';
+    identify(dev->device_id, pid, dev->make, sizeof(dev->make), dev->model,
+             sizeof(dev->model));
+  } else if (!dev->model[0]) {
+    identify("", pid, dev->make, sizeof(dev->make), dev->model,
+             sizeof(dev->model));
+  }
+  return 0;
+}
+
 int ricoh_usb_open(libusb_context *ctx, ricoh_dev_t *dev, const char *serial,
                    bool want_claim) {
   libusb_device **list;
@@ -228,46 +272,60 @@ int ricoh_usb_open(libusb_context *ctx, ricoh_dev_t *dev, const char *serial,
       rc = LIBUSB_ERROR_NO_DEVICE;
       continue;
     }
-
-    dev->handle = h;
-    dev->pid = pid;
-    dev->bus = libusb_get_bus_number(device);
-    dev->address = libusb_get_device_address(device);
-    dev->config = config;
-    dev->iface = iface;
-    dev->alt = alt;
-    dev->ep_out = out;
-    dev->ep_in = in;
-    snprintf(dev->serial, sizeof(dev->serial), "%s", sn);
-    libusb_set_auto_detach_kernel_driver(h, 1);
-    if (want_claim) {
-      rc = claim(h, iface);
-      if (rc != 0) {
-        libusb_close(h);
-        dev->handle = NULL;
-        break;
-      }
-      dev->claimed = true;
-      if (alt != 0)
-        libusb_set_interface_alt_setting(h, iface, alt);
-    }
-    if (ricoh_usb_device_id(dev, dev->device_id, sizeof(dev->device_id)) < 0)
-      dev->device_id[0] = '\0';
-    snprintf(dev->make, sizeof(dev->make), "%s", make);
-    snprintf(dev->model, sizeof(dev->model), "%s", model);
-    if (dev->device_id[0]) {
-      dev->make[0] = dev->model[0] = '\0';
-      identify(dev->device_id, pid, dev->make, sizeof(dev->make), dev->model,
-               sizeof(dev->model));
-    } else if (!dev->model[0]) {
-      identify("", pid, dev->make, sizeof(dev->make), dev->model,
-               sizeof(dev->model));
-    }
-    rc = 0;
+    rc = attach(dev, device, h, pid, config, iface, alt, out, in, sn, make,
+                model, want_claim);
     break;
   }
   libusb_free_device_list(list, 1);
   return rc;
+}
+
+#if LIBUSB_API_VERSION >= 0x01000107 /* libusb_wrap_sys_device: 1.0.23 */
+int ricoh_usb_wrap(libusb_context *ctx, intptr_t fd, ricoh_dev_t *dev,
+                   bool want_claim) {
+  libusb_device_handle *h;
+  libusb_device *device;
+  uint16_t pid;
+  int config, iface, alt, rc;
+  uint8_t out, in;
+  char sn[128], make[64], model[128];
+
+  memset(dev, 0, sizeof(*dev));
+  dev->ctx = ctx;
+  if ((rc = libusb_wrap_sys_device(ctx, fd, &h)) != 0)
+    return rc;
+  device = libusb_get_device(h);
+  if (!is_candidate(device, &pid) ||
+      !find_printer_interface(device, &config, &iface, &alt, &out, &in)) {
+    libusb_close(h); /* does not close `fd` */
+    return LIBUSB_ERROR_NOT_FOUND;
+  }
+  read_strings(h, device, sn, sizeof(sn), make, sizeof(make), model,
+               sizeof(model));
+  return attach(dev, device, h, pid, config, iface, alt, out, in, sn, make,
+                model, want_claim);
+}
+#endif
+
+int ricoh_usb_claim(ricoh_dev_t *dev) {
+  int rc;
+
+  if (dev->handle == NULL)
+    return LIBUSB_ERROR_NO_DEVICE;
+  if (dev->claimed)
+    return 0;
+  if ((rc = claim(dev->handle, dev->iface)) != 0)
+    return rc;
+  dev->claimed = true;
+  if (dev->alt != 0)
+    libusb_set_interface_alt_setting(dev->handle, dev->iface, dev->alt);
+  return 0;
+}
+
+void ricoh_usb_release(ricoh_dev_t *dev) {
+  if (dev->handle != NULL && dev->claimed)
+    libusb_release_interface(dev->handle, dev->iface);
+  dev->claimed = false;
 }
 
 void ricoh_usb_close(ricoh_dev_t *dev) {

@@ -264,6 +264,42 @@ class Jobs(unittest.TestCase):
         self.assertEqual(len(pages), 4)
         self.assertEqual(dots[:2], dots[2:])
 
+    def test_cut_stream_is_ended_cleanly(self):
+        # A job cut anywhere (cancel, cable) is ended by pjl_finish so the
+        # printer does not read the next job as image data.
+        tool = os.path.join(BUILD, "test", "pjlfinish")
+        stream = run_encoder(a6_page(64) + a6_page(200))
+        header_end = stream.index(b"@PJL SET IMAGELEN=")
+        chunk_start = stream.index(b"\n", header_end) + 1
+        cuts = [5, header_end + 7, chunk_start + 100,
+                stream.index(b"PAGESTATUS=END") + 20,  # between the pages
+                len(stream) - 3, len(stream)]
+        for cut in cuts:
+            r = subprocess.run([tool, str(cut)], input=stream,
+                               capture_output=True)
+            self.assertEqual(r.returncode, 0, cut)
+            out = r.stdout
+            self.assertTrue(out.startswith(stream[:cut]), cut)
+            if cut < stream.index(b"\n") + 1:  # the job never started
+                self.assertEqual(out, stream[:cut] + b"\r\n")
+                continue
+            before_eoj = cut <= stream.index(b"@PJL EOJ")
+            self.assertEqual(out.count(b"@PJL EOJ"), 1, cut)
+            self.assertEqual(out.count(b"PAGESTATUS=START"),
+                             out.count(b"PAGESTATUS=END"), cut)
+            # Framing: every IMAGELEN chunk complete, the job closed last.
+            pos, lines = 0, []
+            while pos < len(out):
+                end = out.index(b"\n", pos) + 1
+                line = out[pos:end]
+                lines.append(line.strip())
+                pos = end
+                if line.startswith(b"@PJL SET IMAGELEN="):
+                    pos += int(line[18:].strip())
+            self.assertEqual(pos, len(out), cut)
+            if before_eoj:  # (after EOJ the printer has closed the job)
+                self.assertEqual(lines[-2:], [b"@PJL EOJ", b"\x1b%-12345X"], cut)
+
     def test_manual_duplex_odd(self):
         _, pages, dots = decode(run_encoder(self.pages(3), "-d", "long"))
         self.assertEqual(len(pages), 4)
@@ -343,6 +379,23 @@ class FakePrinter(unittest.TestCase):
         self.assertEqual(len(printers), 1)
         self.assertEqual(printers[0]["model"], "SP 112SU")
         self.assertEqual(printers[0]["serial"], "X000T000000")
+
+    def test_command_library_matches_cli(self):
+        # The Android app opens the printer from an fd (ricoh_usb_wrap) and
+        # runs the same commands through ricoh_tool_json.
+        lib = os.path.join(BUILD, "test", "toollib")
+        if subprocess.run([lib, "status"], env=self.env).returncode == 77:
+            self.skipTest("libusb older than 1.0.23")
+        for cmd in (["status"], ["info"], ["counters"], ["joblog"],
+                    ["schema"], ["get"], ["get", "low_humidity"]):
+            r = subprocess.run([lib, *cmd], capture_output=True, text=True,
+                               env=self.env)
+            self.assertEqual(r.returncode, 0, cmd)
+            self.assertEqual(json.loads(r.stdout), self.tool(*cmd), cmd)
+        r = subprocess.run([lib, "watch"], capture_output=True, text=True,
+                           env=self.env)
+        self.assertIn("unknown command", json.loads(r.stdout)["error"])
+        self.assertIn("WRAP 42", self.log())
 
     def test_status(self):
         st = self.tool("status")

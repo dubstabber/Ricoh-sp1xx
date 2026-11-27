@@ -63,7 +63,20 @@ int ricoh_usb_find(libusb_context *ctx, ricoh_found_t *out, int max,
  */
 int ricoh_usb_open(libusb_context *ctx, ricoh_dev_t *dev, const char *serial,
                    bool claim);
+/*
+ * Open the printer from an already open usbfs file descriptor (Android's
+ * UsbDeviceConnection.getFileDescriptor()). `ctx` must have been created
+ * with LIBUSB_OPTION_NO_DEVICE_DISCOVERY. The fd stays owned by the caller.
+ */
+#if LIBUSB_API_VERSION >= 0x01000107
+int ricoh_usb_wrap(libusb_context *ctx, intptr_t fd, ricoh_dev_t *dev,
+                   bool claim);
+#endif
 void ricoh_usb_close(ricoh_dev_t *dev);
+
+/* Claim / release the printer interface of an open printer (for a job). */
+int ricoh_usb_claim(ricoh_dev_t *dev);
+void ricoh_usb_release(ricoh_dev_t *dev);
 
 /* Bulk write; on timeout returns LIBUSB_ERROR_TIMEOUT with *done set. */
 int ricoh_usb_write(ricoh_dev_t *dev, const void *data, size_t length,

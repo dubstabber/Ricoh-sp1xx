@@ -94,8 +94,10 @@ static bool replay(spool_t *sp, size_t index, bool flip) {
   ddst_image_t image = {0};
   bool ok;
 
-  if (sp->cancel != NULL && *sp->cancel)
+  if (sp->cancel != NULL && *sp->cancel) {
+    sp->skipped++;
     return true; /* canceled: skip, but still end the job cleanly */
+  }
 
   image.data = malloc(entry->length ? entry->length : 1);
   if (image.data == NULL)

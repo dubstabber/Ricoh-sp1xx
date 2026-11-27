@@ -34,6 +34,7 @@ typedef struct {
   bool started;
   unsigned received; /* pages handed in */
   unsigned emitted;  /* pages written */
+  unsigned skipped;  /* copies/back sides not sent because of cancel */
   FILE *file;
   spool_page_t *pages;
   size_t count, capacity;

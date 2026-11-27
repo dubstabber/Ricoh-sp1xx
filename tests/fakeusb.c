@@ -268,6 +268,24 @@ int LIBUSB_CALL libusb_open(libusb_device *dev, libusb_device_handle **h) {
 
 void LIBUSB_CALL libusb_close(libusb_device_handle *h) { free(h); }
 
+/* Android-style opening from a usbfs fd (ricoh_usb_wrap). */
+int LIBUSB_CALL libusb_wrap_sys_device(libusb_context *ctx, intptr_t sys_dev,
+                                       libusb_device_handle **h) {
+  (void)ctx;
+  logf_("WRAP %ld", (long)sys_dev);
+  if (getenv("FAKEUSB_ABSENT"))
+    return LIBUSB_ERROR_NO_DEVICE;
+  if (getenv("FAKEUSB_DENY"))
+    return LIBUSB_ERROR_ACCESS;
+  *h = calloc(1, sizeof(**h));
+  return 0;
+}
+
+libusb_device *LIBUSB_CALL libusb_get_device(libusb_device_handle *h) {
+  (void)h;
+  return &the_device;
+}
+
 uint8_t LIBUSB_CALL libusb_get_bus_number(libusb_device *dev) {
   (void)dev;
   return 1;

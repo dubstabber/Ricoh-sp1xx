@@ -51,7 +51,7 @@ $(FILTER): $(B)/rastertoricohddst.o $(CORE)
 $(ENCODER): $(B)/ddst-encode.o $(CORE)
 	$(CC) $(LDFLAGS) -o $@ $^ $(JBIG_LIBS) -lm
 
-$(BACKEND): $(B)/backend.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o
+$(BACKEND): $(B)/backend.o $(B)/pjlstream.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS) $(USB_LIBS)
 
 $(TOOL): $(B)/tool.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(B)/settings.o $(B)/json.o
@@ -71,10 +71,22 @@ $(B)/test/backend.o: src/backend.c src/*.h | $(B)
 	mkdir -p $(B)/test
 	$(CC) $(CPPFLAGS) $(DEFS) -DJOB_POLL_MS=50 $(CUPS_CFLAGS) $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
 
-$(B)/test/ricohsp: $(B)/test/backend.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(FAKE)
+$(B)/test/ricohsp: $(B)/test/backend.o $(B)/pjlstream.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(FAKE)
 	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS)
 
-fake: $(B)/test/ricoh-sp1xx $(B)/test/ricohsp
+# The command library (Android front end) driven through ricoh_usb_wrap.
+$(B)/test/toollib.o: src/tool.c src/*.h | $(B)
+	mkdir -p $(B)/test
+	$(CC) $(CPPFLAGS) $(DEFS) -DRICOH_TOOL_LIBRARY $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+
+$(B)/test/toollib: tests/toollib.c $(B)/test/toollib.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(B)/settings.o $(B)/json.o $(FAKE)
+	$(CC) $(CPPFLAGS) -Isrc $(USB_CFLAGS) $(CFLAGS) $(WARN) $(LDFLAGS) -o $@ $^
+
+$(B)/test/pjlfinish: tests/pjlfinish.c $(B)/pjlstream.o | $(B)
+	mkdir -p $(B)/test
+	$(CC) $(CPPFLAGS) -Isrc $(CFLAGS) $(WARN) $(LDFLAGS) -o $@ $^
+
+fake: $(B)/test/ricoh-sp1xx $(B)/test/ricohsp $(B)/test/toollib $(B)/test/pjlfinish
 
 PPD_STAMP := ppd/out/.generated
 ppds: $(PPD_STAMP)

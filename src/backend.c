@@ -14,6 +14,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 
+#include "pjlstream.h"
 #include "ricohusb.h"
 #include "status.h"
 
@@ -150,62 +151,8 @@ static void side_channel(ricoh_dev_t *dev) {
  * job can be ended at a valid point (inside an IMAGELEN chunk the printer
  * would read our PJL as image data).
  */
-typedef struct {
-  char line[256];
-  size_t len;
-  unsigned long remaining; /* bytes left in the current image chunk */
-  bool in_page, in_job;
-  char filename[96]; /* PJL FILENAME / TIMESTAMP: find the job in the */
-  char timestamp[32]; /* printer's job log afterwards */
-} tracker_t;
-
-static void pjl_value(char *dst, size_t size, const char *line) {
-  const char *v = strchr(line, '=');
-  size_t n;
-
-  if (v == NULL)
-    return;
-  v++;
-  n = strcspn(v, "\r\n");
-  if (n >= size)
-    n = size - 1;
-  memcpy(dst, v, n);
-  dst[n] = '\0';
-}
-
-static void track(tracker_t *t, const unsigned char *p, size_t n) {
-  while (n > 0) {
-    if (t->remaining > 0) {
-      size_t k = n < t->remaining ? n : (size_t)t->remaining;
-      t->remaining -= k;
-      p += k;
-      n -= k;
-      continue;
-    }
-    if (*p == '\n') {
-      t->line[t->len] = '\0';
-      if (strstr(t->line, "\033%-12345X@PJL") != NULL)
-        t->in_job = true;
-      if (!strncmp(t->line, "@PJL SET IMAGELEN=", 18))
-        t->remaining = strtoul(t->line + 18, NULL, 10);
-      else if (strstr(t->line, "PAGESTATUS=START"))
-        t->in_page = true;
-      else if (strstr(t->line, "PAGESTATUS=END"))
-        t->in_page = false;
-      else if (!strncmp(t->line, "@PJL EOJ", 8))
-        t->in_job = t->in_page = false;
-      else if (!strncmp(t->line, "@PJL SET FILENAME=", 18))
-        pjl_value(t->filename, sizeof(t->filename), t->line);
-      else if (!strncmp(t->line, "@PJL SET TIMESTAMP=", 19))
-        pjl_value(t->timestamp, sizeof(t->timestamp), t->line);
-      t->len = 0;
-    } else if (t->len + 1 < sizeof(t->line)) {
-      t->line[t->len++] = (char)*p;
-    }
-    p++;
-    n--;
-  }
-}
+typedef pjl_tracker_t tracker_t; /* src/pjlstream.c */
+#define track pjl_track
 
 /* Write all of p, retrying printer-busy timeouts until the deadline. */
 static int write_all(ricoh_dev_t *dev, const void *p, size_t n,
@@ -230,37 +177,22 @@ static int write_all(ricoh_dev_t *dev, const void *p, size_t n,
  * complete the open image chunk with zeros, then close page and job.
  * Bounded so the backend exits before CUPS kills it (JobKillDelay 30 s).
  */
+typedef struct {
+  ricoh_dev_t *dev;
+  time_t deadline;
+} finish_ctx_t;
+
+static int finish_write(void *ctx, const void *data, size_t n) {
+  finish_ctx_t *f = ctx;
+  return write_all(f->dev, data, n, f->deadline);
+}
+
 static void finish_stream(ricoh_dev_t *dev, tracker_t *t) {
-  static const unsigned char zeros[4096];
-  static const char page_end[] =
-      "@PJL SET DOTCOUNT=0\r\n@PJL SET PAGESTATUS=END\r\n";
-  static const char job_end[] = "@PJL EOJ\r\n\033%-12345X\r\n";
-  time_t deadline = time(NULL) + 20;
+  finish_ctx_t f = {dev, time(NULL) + 20};
 
-  if (t->len > 0 && t->remaining == 0) {
-    /* The cut fell inside a PJL line: end it (it may declare a chunk). */
-    const char *eol = t->line[t->len - 1] == '\r' ? "\n" : "\r\n";
-    if (write_all(dev, eol, strlen(eol), deadline) != 0)
-      goto failed;
-    track(t, (const unsigned char *)eol, strlen(eol));
-  }
-  while (t->remaining > 0) {
-    size_t k = t->remaining < sizeof(zeros) ? (size_t)t->remaining
-                                            : sizeof(zeros);
-    if (write_all(dev, zeros, k, deadline) != 0)
-      goto failed;
-    t->remaining -= k;
-  }
-  if (t->in_page &&
-      write_all(dev, page_end, sizeof(page_end) - 1, deadline) != 0)
-    goto failed;
-  if (t->in_job && write_all(dev, job_end, sizeof(job_end) - 1, deadline) != 0)
-    goto failed;
-  return;
-
-failed:
-  fprintf(stderr, "WARNING: Could not end the canceled job cleanly; the "
-                  "printer discards it after its I/O timeout.\n");
+  if (!pjl_finish(t, finish_write, &f))
+    fprintf(stderr, "WARNING: Could not end the canceled job cleanly; the "
+                    "printer discards it after its I/O timeout.\n");
 }
 
 static ricoh_status_t last_status;
