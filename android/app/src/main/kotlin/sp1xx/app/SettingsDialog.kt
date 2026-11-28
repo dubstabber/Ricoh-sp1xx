@@ -11,6 +11,7 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -68,6 +69,16 @@ class SettingsDialog(private val activity: Activity) {
             }
         }
         dialog.show()
+        // AlertDialog keeps the keyboard away from a dialog whose view held no text
+        // field when it was shown, and the fields come only once the settings are
+        // read: allow it, and shrink the dialog above it so Save stays in reach.
+        dialog.window?.apply {
+            clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            // deprecated for activities drawing edge to edge; a dialog window still
+            // follows it (checked on Android 16), and AlertDialog has no inset hook
+            @Suppress("DEPRECATION")
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         load()
     }
 
