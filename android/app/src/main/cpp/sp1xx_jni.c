@@ -20,9 +20,13 @@
 
 pthread_mutex_t sp1xx_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* Commands the app may run. This first version only reads. */
-static const char *const allowed[] = {"status", "info",   "counters",
-                                      "joblog", "schema", "get"};
+#define MAX_ARGS 65 /* a command and "set"'s 64 NAME=VALUE pairs */
+
+/* Commands the app may run: the reads, setting changes ("set"), and the
+ * printer's own test and configuration pages ("report test|config"); not
+ * write-test or raw requests. */
+static const char *const allowed[] = {"status", "info",   "counters", "joblog",
+                                      "schema", "get",    "set",      "report"};
 
 void sp1xx_throw_io(JNIEnv *env, const char *msg) {
   jclass c = (*env)->FindClass(env, "java/io/IOException");
@@ -74,7 +78,7 @@ JNIEXPORT jbyteArray JNICALL Java_sp1xx_app_Native_run(JNIEnv *env,
                                                        jobjectArray args) {
   session_t *s = (session_t *)(intptr_t)handle;
   jsize n = args != NULL ? (*env)->GetArrayLength(env, args) : 0;
-  char *argv[16];
+  char *argv[MAX_ARGS];
   int argc = 0;
   char *buf = NULL;
   size_t len = 0;
@@ -83,7 +87,7 @@ JNIEXPORT jbyteArray JNICALL Java_sp1xx_app_Native_run(JNIEnv *env,
   FILE *mem;
 
   (void)cls;
-  if (s == NULL || n < 1 || n > 16) {
+  if (s == NULL || n < 1 || n > MAX_ARGS) {
     sp1xx_throw_io(env, "bad command");
     return NULL;
   }
@@ -100,6 +104,9 @@ JNIEXPORT jbyteArray JNICALL Java_sp1xx_app_Native_run(JNIEnv *env,
   for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++)
     if (argv[0] != NULL && !strcmp(argv[0], allowed[i]))
       permitted = true;
+  if (permitted && !strcmp(argv[0], "report"))
+    permitted = argc == 2 && argv[1] != NULL &&
+                (!strcmp(argv[1], "test") || !strcmp(argv[1], "config"));
 
   if (!permitted) {
     static const char refused[] =

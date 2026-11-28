@@ -84,6 +84,13 @@ data class PrintServer(val host: String, val port: Int, val queue: String, val m
         val state: Int, val reasons: List<String>, val message: String, val accepting: Boolean,
         val toner: Int, val tonerText: String, val model: String, val queued: Int,
     ) {
+        /**
+         * A problem of the queue that the printer's own status cannot show:
+         * paused, not accepting jobs, or the server does not find the printer.
+         */
+        val queueProblem get() = !accepting || state == STOPPED ||
+            reasons.any { it == "paused" || it == "connecting-to-device" }
+
         /** {title, detail, severity} for the status card. */
         fun describe(server: PrintServer): Triple<String, String, String> {
             val worst = reasons.maxByOrNull { rank(it) }

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -27,6 +28,7 @@ object Session {
     val usb: ExecutorService = Executors.newSingleThreadExecutor()
     private val work: ExecutorService = Executors.newSingleThreadExecutor() // print / scan
     private val net: ExecutorService = Executors.newSingleThreadExecutor() // print server status
+    private val liveExec: ExecutorService = Executors.newSingleThreadExecutor() // its status service
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
     private lateinit var usbManager: UsbManager
@@ -54,6 +56,29 @@ object Session {
     var serverError: String? = null
         private set
     private var serverQuery = false
+
+    /**
+     * What the print server's live status service (ricoh-sp1xx-server)
+     * said: [available] false with a [note] when it is not there. [state]
+     * is {"busy", "status", "age", "writes"}; [info], [counters] and
+     * [joblog] are the tool's JSON, as over USB.
+     */
+    class Live(
+        val available: Boolean, val note: String, val state: JSONObject?,
+        val info: JSONObject?, val counters: JSONObject?, val joblog: JSONObject?,
+    ) {
+        /** The printer's live status, unless it could not be read. */
+        val status: JSONObject? get() = state?.optJSONObject("status")?.takeIf { !it.has("error") }
+        val busy: String get() = state?.takeIf { !it.isNull("busy") }?.optString("busy").orEmpty()
+        val writes: Boolean get() = state?.optBoolean("writes") == true
+    }
+
+    var live: Live? = null
+        private set
+    private var liveQuery = false
+    private var liveAgain = 0 // a full refresh asked for while one ran: 1, 2 with fresh readings
+    private var liveTried = 0L // when a missing service was last asked (uptime ms)
+    private var liveSeen = false // it answered for this server: a failure is an outage
 
     /**
      * USB when the printer is open, the print server (if set up) while no
@@ -290,6 +315,7 @@ object Session {
                 val r = result.getOrNull()
                 onDone?.invoke(r?.code ?: -1, r?.message ?: (result.exceptionOrNull()?.message ?: ""))
                 refreshServer()
+                refreshLive(full = true, fresh = true) // the job log shows the job
                 changed()
             }
         }
@@ -306,9 +332,59 @@ object Session {
         server = s
         serverStatus = null
         serverError = null
+        live = null
+        liveSeen = false
         changed()
         refreshServer()
+        refreshLive(full = true)
     }
+
+    /**
+     * Reads the live status from the print server's status service, and with
+     * [full] (or the first time) also its info, counters and job log, with
+     * [fresh] past the server's short caches (after a job); [changed] follows.
+     */
+    fun refreshLive(full: Boolean, fresh: Boolean = false) {
+        val s = server ?: return
+        if (liveQuery) { // runs once this one has ended
+            if (full) liveAgain = maxOf(liveAgain, if (fresh) 2 else 1)
+            return
+        }
+        // a server without the service: ask again once a minute, or when asked to
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!full && live?.available == false && !liveSeen && now - liveTried < LIVE_RETRY_MS) return
+        liveTried = now
+        liveQuery = true
+        val prev = live?.takeIf { it.available }
+        liveExec.execute {
+            val svc = StatusService(s.host)
+            val result = runCatching {
+                val state = svc.state()
+                // Keep an earlier reading, unless a full read is asked for, or it failed
+                // and the printer can be read now (it was off, or a scan ran).
+                val readable = state.optJSONObject("status")?.has("error") == false && state.isNull("busy")
+                fun keep(o: JSONObject?) = o?.takeIf { !full && !(readable && it.has("error")) }
+                Live(true, "", state,
+                    keep(prev?.info) ?: svc.read("info"),
+                    keep(prev?.counters) ?: svc.read("counters", fresh),
+                    keep(prev?.joblog) ?: svc.read("joblog", fresh))
+            }
+            main.post {
+                liveQuery = false
+                val again = liveAgain
+                liveAgain = 0
+                if (server == s) { // not changed meanwhile
+                    live = result.getOrElse { Live(false, it.message ?: it.toString(), null, null, null, null) }
+                    if (result.isSuccess) liveSeen = true
+                    changed()
+                }
+                if (again > 0) refreshLive(full = true, fresh = again == 2)
+            }
+        }
+    }
+
+    /** The service for [server], for one-off calls (settings, reports). */
+    fun statusService(): StatusService? = server?.let { StatusService(it.host) }
 
     /** Reads the print server's status in the background; [changed] follows. */
     fun refreshServer() {
@@ -405,6 +481,7 @@ object Session {
     }
 
     private const val END_RETRY_MS = 2000L
+    private const val LIVE_RETRY_MS = 60_000L
     private const val END_TRY_MS = 1000
     private const val LEFTOVER_MESSAGE = "Cancelled. The printer took no more data, so part of the job is " +
         "still on it: press Stop on the printer to clear it (the app then ends the job there)."

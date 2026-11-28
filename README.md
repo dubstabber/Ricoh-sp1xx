@@ -354,17 +354,25 @@ commands, opened through Android's USB permission system with libusb.
   it. While no printer is plugged in, jobs go there: the app renders them
   as for USB, with all its settings, and sends the finished printer stream
   as a raw IPP job, then follows the job on the server (Cancel cancels it
-  there). The status card shows the server's printer: ready, printing,
-  out of paper, the flip-the-stack prompt, toner. The backend reads these
-  only while it prints, so between jobs they are those of the last job;
-  counters, settings and the job log need USB. Android's Print menu lists
-  the server too, as "Ricoh SP 112SU (print server)". **Scan** works there
+  there). With the server's live status service (ricoh-sp1xx-server, set
+  up by server-setup.sh) the screen shows the printer itself, as over
+  USB: its status, toner, tray paper, page counter, information, counters
+  and job log, at any time; CUPS adds the queue's state (paused, jobs on the
+  server). Without the service only what CUPS knows is shown (between jobs,
+  what the backend saw during the last one). Android's Print menu lists the
+  server too, as "Ricoh SP 112SU (print server)". **Scan** works there
   too, through the server's saned (SANE's network protocol), with the same
   modes, formats and sizes as over USB; the app drops `ricoh2`'s black
   first chunk and fills the lines it loses with white (at most the bottom
   2.4 mm of the glass). It refuses to start while the server is printing:
   `ricoh2` resets the printer's USB device at the start of a scan.
 * **Status**: toner, tray paper, counters, firmware, the printer's job log.
+* **Printer settings…**: every setting of the printer (paper size and type,
+  energy saver, I/O timeout, registration, density, copy settings…),
+  grouped as in Ricoh's utility, with their ranges; *Save* sends only the
+  changed ones, once. Also the printer's own test and configuration pages.
+  Over USB as is; through the print server it needs the server's PIN (asked
+  once, optionally remembered on the device).
 * Jobs and scans keep running in the background (a foreground service with
   a notification while they run).
 
@@ -403,7 +411,7 @@ system print dialog, decoded page by page, and an image printed on paper
 from Fossify Gallery with the app not running, checked by scanning it), and
 the per-format settings (previews of each setting, and text pages captured
 and decoded at 600 dpi). Not there yet:
-two-sided printing from the app, printer settings.
+two-sided printing from the app.
 
 ## Development
 
