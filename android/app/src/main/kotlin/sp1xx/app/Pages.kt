@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
@@ -16,6 +17,7 @@ import java.io.Closeable
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -43,16 +45,84 @@ const val HARDWARE_MARGIN_PT = 4.62 * MM
 abstract class PageSource : Closeable {
     abstract val pageCount: Int
     abstract fun render(index: Int, strip: Bitmap, top: Int, sx: Float, sy: Float, paper: Paper)
+    /** Its strips are drawn with some of the page around them ([Overlap]). */
+    open val overlaps: Boolean get() = false
     override fun close() {}
 }
 
-/** A small picture of page [index] as it lands on the sheet, [width] pixels wide. */
-fun PageSource.preview(index: Int, paper: Paper, width: Int): Bitmap {
+/**
+ * Draws strips of a page with [margin] rows of the page above and below
+ * them and copies the strip out. Android's renderer leaves out text lying
+ * just outside the area it draws even where the text's outline reaches
+ * into it (it culls by the letters' boxes, without their stroke): bold
+ * text would lose a sliver at the strips' edges.
+ */
+class Overlap(width: Int, private val rows: Int, private val margin: Int) {
+    private val tall = Bitmap.createBitmap(width, rows + 2 * margin, Bitmap.Config.ARGB_8888)
+    private val src = Rect(0, margin, width, margin + rows)
+    private val dst = Rect(0, 0, width, rows)
+
+    /** Draws the strip of page [index] starting [top] rows down into [band] (all of it). */
+    fun render(source: PageSource, index: Int, band: Bitmap, top: Int, sx: Float, sy: Float, paper: Paper) {
+        tall.eraseColor(Color.WHITE)
+        source.render(index, tall, top - margin, sx, sy, paper)
+        Canvas(band).drawBitmap(tall, src, dst, null)
+    }
+
+    fun recycle() = tall.recycle()
+
+    companion object {
+        /** 1/16 inch at [sy] pixels per point: enough for text of 160 pt at the widest stroke. */
+        fun margin(sy: Float) = ceil(sy * 72f / 16f).toInt()
+    }
+}
+
+/**
+ * A small picture of page [index] as it lands on the sheet, [width] pixels
+ * wide. [supersample] (a power of two): drawn that many times larger in
+ * bands and averaged down, for lines thinner than a preview pixel (which
+ * Android draws a whole pixel wide) to look as they print.
+ */
+fun PageSource.preview(index: Int, paper: Paper, width: Int, supersample: Int = 1): Bitmap {
     val height = Math.round(width * paper.heightPt / paper.widthPt).toInt()
     val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     bmp.eraseColor(Color.WHITE)
+    val sx = (width / paper.widthPt).toFloat()
+    val sy = (height / paper.heightPt).toFloat()
     try {
-        render(index, bmp, 0, (width / paper.widthPt).toFloat(), (height / paper.heightPt).toFloat(), paper)
+        if (supersample <= 1) {
+            render(index, bmp, 0, sx, sy, paper)
+        } else {
+            val rows = 32 // preview rows per band
+            val band = Bitmap.createBitmap(width * supersample, rows * supersample, Bitmap.Config.ARGB_8888)
+            val overlap = if (overlaps) Overlap(band.width, band.height, Overlap.margin(sy * supersample)) else null
+            try {
+                val canvas = Canvas(bmp)
+                var top = 0
+                while (top < height) {
+                    if (overlap != null) {
+                        overlap.render(this, index, band, top * supersample, sx * supersample, sy * supersample, paper)
+                    } else {
+                        band.eraseColor(Color.WHITE)
+                        render(index, band, top * supersample, sx * supersample, sy * supersample, paper)
+                    }
+                    var small = band
+                    var f = supersample
+                    while (f > 1) { // halving with filtering averages 2 x 2 pixels exactly
+                        val half = Bitmap.createScaledBitmap(small, small.width / 2, small.height / 2, true)
+                        if (small !== band) small.recycle()
+                        small = half
+                        f /= 2
+                    }
+                    canvas.drawBitmap(small, 0f, top.toFloat(), null)
+                    if (small !== band) small.recycle()
+                    top += rows
+                }
+            } finally {
+                band.recycle()
+                overlap?.recycle()
+            }
+        }
     } catch (e: Throwable) {
         bmp.recycle()
         throw e
@@ -241,14 +311,17 @@ class ImagesSource(
 /**
  * A PDF document, rendered by Android's PdfRenderer one strip at a time.
  * The defaults are those of Android's Print menu. [password] opens a
- * protected file where Android's renderer takes one ([PdfAccess]).
+ * protected file where Android's renderer takes one ([PdfAccess]). [bold]:
+ * a copy with bold text ([sp1xx.app.pdf.PdfBold]), drawn with [Overlap].
  */
 class PdfSource(
     file: File,
     private val scale: Scale = Scale.AUTO,
     private val orientation: Orientation = Orientation.AUTO,
     password: String? = null,
+    private val bold: Boolean = false,
 ) : PageSource() {
+    override val overlaps get() = bold
     private val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = try { PdfAccess.open(fd, password) } catch (e: Throwable) { fd.close(); throw e }
     private var page: PdfAccess.Page? = null
@@ -269,7 +342,7 @@ class PdfSource(
         m.mapRect(box)
         val area = RectF(pl.clip.left * sx, pl.clip.top * sy - top, pl.clip.right * sx, pl.clip.bottom * sy - top)
         if (!box.intersect(area)) return
-        val clip = android.graphics.Rect(kotlin.math.floor(box.left).toInt(), kotlin.math.floor(box.top).toInt(),
+        val clip = Rect(kotlin.math.floor(box.left).toInt(), kotlin.math.floor(box.top).toInt(),
             kotlin.math.ceil(box.right).toInt(), kotlin.math.ceil(box.bottom).toInt())
         if (!clip.intersect(0, 0, strip.width, strip.height)) return
         p.render(strip, clip, m)
@@ -305,15 +378,23 @@ class Strip(
     private val sy = (height / paper.heightPt).toFloat()
     private val rows = max(32, min(height, (16 shl 20) / (width * 4)))
     private val band: Bitmap = Bitmap.createBitmap(width, rows, Bitmap.Config.ARGB_8888)
+    private val overlap = if (source.overlaps) Overlap(width, rows, Overlap.margin(sy)) else null
 
     @Suppress("unused") // called from print_jni.c
     fun fillBand(top: Int): Bitmap {
-        band.eraseColor(Color.WHITE)
-        source.render(index, band, top, sx, sy, paper)
+        if (overlap != null) {
+            overlap.render(source, index, band, top, sx, sy, paper)
+        } else {
+            band.eraseColor(Color.WHITE)
+            source.render(index, band, top, sx, sy, paper)
+        }
         return band
     }
 
-    fun recycle() = band.recycle()
+    fun recycle() {
+        band.recycle()
+        overlap?.recycle()
+    }
 
     companion object {
         val deviceName: String get() = "${Build.MANUFACTURER} ${Build.MODEL}"

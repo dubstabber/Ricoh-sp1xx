@@ -74,6 +74,7 @@ class SelectedPages(private val source: PageSource, private val pages: IntArray)
     override val pageCount get() = pages.size
     override fun render(index: Int, strip: android.graphics.Bitmap, top: Int, sx: Float, sy: Float, paper: Paper) =
         source.render(pages[index], strip, top, sx, sy, paper)
+    override val overlaps get() = source.overlaps
     override fun close() = source.close()
 }
 

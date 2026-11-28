@@ -71,6 +71,7 @@ class PrintPanel(private val activity: Activity) {
     private val pdfBox: LinearLayout
     private val pdfScale: Spinner
     private val pdfOrientation: Spinner
+    private val pdfBold: Spinner
     private val photoBox: LinearLayout
     private val photoSize: Spinner
     private val photoOrientation: Spinner
@@ -139,7 +140,8 @@ class PrintPanel(private val activity: Activity) {
 
         pdfScale = spinner(PDF_SCALES.map { it.second }, "pdf.scale", 0)
         pdfOrientation = spinner(Orientation.entries.map { it.label }, "pdf.orientation", 0)
-        pdfBox = box(option("Scale", pdfScale), option("Orientation", pdfOrientation))
+        pdfBold = spinner(BOLD_LEVELS, "pdf.bold", 0)
+        pdfBox = box(option("Scale", pdfScale), option("Orientation", pdfOrientation), option("Bold text", pdfBold))
 
         photoSize = spinner(PHOTO_SIZES.map { it.second }, "photo.size", 0)
         photoOrientation = spinner(Orientation.entries.map { it.label }, "photo.orientation", 0)
@@ -234,7 +236,7 @@ class PrintPanel(private val activity: Activity) {
         cancelButton.text = if (level == 0) "Cancel" else "Stop now"
         cancelButton.isEnabled = level < 2
         chooseButton.isEnabled = !printing
-        for (v in listOf(paper, quality, halftone, media, tonerSave, pagesEdit, pdfScale, pdfOrientation,
+        for (v in listOf(paper, quality, halftone, media, tonerSave, pagesEdit, pdfScale, pdfOrientation, pdfBold,
             photoSize, photoOrientation, photoMargin, textFont, textSize, textMargin, textHeader, reverse))
             v.isEnabled = !printing
         if (printing) {
@@ -512,7 +514,10 @@ class PrintPanel(private val activity: Activity) {
                 try {
                     val chosen = PageRanges.parse(range, count)
                     val order = if (reversed) chosen.reversedArray() else chosen
-                    val bmp = d.open(sheet, styles, PREVIEW_IMAGE_SIDE).use { it.preview(order[0], sheet, PREVIEW_PX) }
+                    // bold text: Android draws strokes thinner than a pixel a pixel wide, so a
+                    // plain preview would look bolder than the print; at 8x it looks as it prints
+                    val ss = if (d is Document.Pdf && styles.pdfBold > 0) 8 else 1
+                    val bmp = d.open(sheet, styles, PREVIEW_IMAGE_SIDE).use { it.preview(order[0], sheet, PREVIEW_PX, ss) }
                     Prepared(gen, count, order, reversed, null, d.remarks(sheet, styles), bmp, null)
                 } catch (e: PageRanges.Error) {
                     Prepared(gen, count, null, reversed, e.message, "", null, null)
@@ -557,6 +562,7 @@ class PrintPanel(private val activity: Activity) {
     private fun styles() = Styles(
         pdfScale = PDF_SCALES[pdfScale.selectedItemPosition].first,
         pdfOrientation = Orientation.entries[pdfOrientation.selectedItemPosition],
+        pdfBold = pdfBold.selectedItemPosition,
         photo = PhotoStyle(
             size = PHOTO_SIZES[photoSize.selectedItemPosition].first,
             orientation = Orientation.entries[photoOrientation.selectedItemPosition],
@@ -691,6 +697,7 @@ class PrintPanel(private val activity: Activity) {
             Scale.FILL to "Fill the page (crop)",
             Scale.ACTUAL to "Actual size (by its dpi)",
         )
+        val BOLD_LEVELS = listOf("Off", "Slightly bolder", "Bold", "Extra bold") // as Styles.BOLD_STRENGTHS
         val PHOTO_MARGINS_MM = listOf(0, 10, 15, 20) // 0: the printer's minimum
         val TEXT_SIZES = listOf(8f, 9f, 10f, 11f, 12f, 14f, 16f)
         val TEXT_MARGINS_MM = listOf(10, 15, 20, 25)

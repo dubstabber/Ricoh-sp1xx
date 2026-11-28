@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
+import sp1xx.app.pdf.PdfBold
 import sp1xx.app.pdf.PdfDecryptor
 import java.io.File
 import java.io.IOException
@@ -15,9 +16,15 @@ import kotlin.math.roundToInt
 data class Styles(
     val pdfScale: Scale = Scale.AUTO,
     val pdfOrientation: Orientation = Orientation.AUTO,
+    val pdfBold: Int = 0, // an index in [BOLD_STRENGTHS]: 0 is off
     val photo: PhotoStyle = PhotoStyle(),
     val text: TextStyle = TextStyle(),
-)
+) {
+    companion object {
+        /** How much bolder text gets, in em (the stroke round each glyph): off, slightly, bold, extra bold. */
+        val BOLD_STRENGTHS = doubleArrayOf(0.0, 0.02, 0.035, 0.055)
+    }
+}
 
 /** A document shared or opened to print; its files are in [dir]. */
 sealed class Document(val name: String, val dir: File, val note: String) {
@@ -36,9 +43,64 @@ sealed class Document(val name: String, val dir: File, val note: String) {
      */
     class Pdf(name: String, dir: File, note: String, val file: File, val pages: Int, private val password: String?) :
         Document(name, dir, note) {
+        private val bolded = HashMap<Int, File>()      // bold copies made, by level
+        private val boldNotes = HashMap<Int, String>() // what to tell about them (why one failed, say)
+
         override fun pageCount(paper: Paper, styles: Styles) = pages
-        override fun open(paper: Paper, styles: Styles, maxImageSide: Int): PageSource =
-            PdfSource(file, styles.pdfScale, styles.pdfOrientation, password)
+
+        override fun open(paper: Paper, styles: Styles, maxImageSide: Int): PageSource {
+            if (styles.pdfBold > 0) bold(styles.pdfBold)?.let { return PdfSource(it, styles.pdfScale, styles.pdfOrientation, bold = true) }
+            return PdfSource(file, styles.pdfScale, styles.pdfOrientation, password)
+        }
+
+        override fun remarks(paper: Paper, styles: Styles): String =
+            if (styles.pdfBold > 0) synchronized(this) { boldNotes[styles.pdfBold] } ?: "" else ""
+
+        /**
+         * The copy with bold text at [level], made once (worker thread; an
+         * encrypted file is decrypted first); null if it cannot be made, and
+         * then the original prints.
+         */
+        @Synchronized
+        private fun bold(level: Int): File? {
+            bolded[level]?.let { if (it.exists()) return it }
+            if (level in boldNotes && level !in bolded) return null // failed already
+            val out = File(dir, "bold-$level.pdf")
+            val strength = Styles.BOLD_STRENGTHS[level.coerceIn(1, Styles.BOLD_STRENGTHS.size - 1)]
+            try {
+                val stats = try {
+                    PdfBold.make(file, strength, out)
+                } catch (_: PdfBold.Encrypted) { // opened by Android's renderer: our decryptor gives a plain copy
+                    val plain = File(dir, "plain.pdf")
+                    if (!plain.exists()) when (val r = PdfDecryptor.decrypt(file, password ?: "", plain)) {
+                        PdfDecryptor.Result.Decrypted -> {}
+                        PdfDecryptor.Result.WrongPassword -> throw IOException("the PDF's encryption cannot be removed here")
+                        is PdfDecryptor.Result.Unsupported -> throw IOException(r.reason)
+                    }
+                    PdfBold.make(plain, strength, out)
+                }
+                if (stats.shows == 0) { // nothing changed: the original prints
+                    out.delete()
+                    boldNotes[level] = if (stats.unreadable > 0) "The text could not be made bold: parts of the PDF " +
+                        "could not be read. The original prints."
+                    else "This PDF has no text to make bold (scanned pages are pictures, and some PDFs draw " +
+                        "their letters as shapes)."
+                    return null
+                }
+                val n = PdfSource(out).use { it.pageCount }
+                if (n != pages) throw IOException("the bold copy has $n pages, not $pages")
+                if (stats.unreadable > 0) boldNotes[level] = "Some of the text could not be made bold."
+                bolded[level] = out
+                return out
+            } catch (e: Exception) {
+                out.delete()
+                boldNotes[level] = "The text could not be made bold: ${e.message ?: e}. The original prints."
+            } catch (_: OutOfMemoryError) {
+                out.delete()
+                boldNotes[level] = "The text could not be made bold: the PDF is too large. The original prints."
+            }
+            return null
+        }
     }
 
     class Photos(name: String, dir: File, note: String, val photos: List<Photo>) :

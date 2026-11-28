@@ -224,7 +224,15 @@ commands, opened through Android's USB permission system with libusb.
   * PDF: pages (e.g. `1-3, 5, 8-`), scale (Auto: 100 % when the page is the
     paper's size, else fitted; Fit to printable area; Actual size),
     orientation (Auto turns landscape pages; Portrait; Landscape), last page
-    first.
+    first, and bold text (Off, Slightly bolder, Bold, Extra bold): the app
+    rewrites the PDF so that its text is drawn filled and outlined in its
+    own colour, 0.02, 0.035 or 0.055 em wider, without changing the layout.
+    Lines, pictures, invisible text (OCR layers), translucent text
+    (watermarks) and text in Type 3 fonts stay as they are, as does text
+    wherever an outline could change something else on the page (clipping
+    text, text mixed with drawing operators); text that is part of a scan
+    or drawn as shapes cannot be made bold. The bold copy is made once per
+    level, also for password-protected PDFs.
   * Password-protected PDFs: the app asks for the password (the user or the
     owner password). On Android 15 and newer, Android's own renderer opens
     them; on older versions (and for files Android refuses) the app decrypts

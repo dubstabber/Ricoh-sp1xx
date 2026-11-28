@@ -153,8 +153,9 @@ class PdfFile(val buf: ByteArray) {
                 if (i == 0L && start == 1L && kind == 'f') start = 0
                 val num = (start + i).toInt()
                 if (num == 0) continue
-                // 'f': deleted in this revision; an older section cannot bring it back
-                table[num] = if (kind == 'n' && off in 1 until Int.MAX_VALUE) Entry(num, gen.toInt(), offset = off.toInt())
+                // 'f': deleted in this revision; an older section cannot bring it back. An 'n'
+                // whose offset is past the file: found by its "num gen obj" ([objectAt])
+                table[num] = if (kind == 'n' && off >= 1) Entry(num, gen.toInt(), offset = if (off < Int.MAX_VALUE) off.toInt() else -1)
                 else FREE
             }
         }
@@ -194,7 +195,7 @@ class PdfFile(val buf: ByteArray) {
                 if (num == 0 || num in entries) continue
                 when (type) {
                     0 -> entries[num] = FREE
-                    1 -> if (f2 in 1 until Int.MAX_VALUE) entries[num] = Entry(num, f3.toInt(), offset = f2.toInt())
+                    1 -> if (f2 >= 1) entries[num] = Entry(num, f3.toInt(), offset = if (f2 < Int.MAX_VALUE) f2.toInt() else -1)
                     2 -> if (f2 in 1 until Int.MAX_VALUE) entries[num] = Entry(num, 0, stream = f2.toInt(), index = f3.toInt())
                     // other types: ignored (as the spec says)
                 }
@@ -373,12 +374,14 @@ class PdfFile(val buf: ByteArray) {
      * file (as a rebuild would find it), unless [strict].
      */
     fun objectAt(e: Entry, strict: Boolean = false): IndirectObject? {
-        if (e.compressed || e.offset < 0) return null
-        parseAt(e.offset, e.num)?.let { return it }
-        if (headerOffset != 0) parseAt(e.offset + headerOffset, e.num)?.let { return it }
+        if (e.compressed) return null
+        if (e.offset >= 0) {
+            parseAt(e.offset, e.num)?.let { return it }
+            if (headerOffset != 0) parseAt(e.offset + headerOffset, e.num)?.let { return it }
+        }
         if (strict) return null
         val at = lastHeaders()?.get(e.num) ?: return null
-        if (at == e.offset || at == e.offset + headerOffset) return null
+        if (e.offset >= 0 && (at == e.offset || at == e.offset + headerOffset)) return null
         return parseAt(at, e.num)
     }
 
@@ -531,30 +534,141 @@ class PdfFile(val buf: ByteArray) {
 
     // ------------------------------------------------------------ filters
 
-    /** Undoes /FlateDecode (with predictors) for xref and object streams; null if it cannot. */
+    /**
+     * Undoes a stream's filters (Flate and LZW with predictors, ASCIIHex,
+     * ASCII85, RunLength); null if it has another one, or cannot.
+     */
     fun decode(s: PdfStream): ByteArray? {
-        val filters = when (val f = s.dict["Filter"]) {
+        val filters = when (val f = resolve(s.dict["Filter"])) {
             null -> emptyList()
             is PdfName -> listOf(f.value)
-            is PdfArray -> f.items.map { (it as? PdfName)?.value ?: return null }
+            is PdfArray -> f.items.map { (resolve(it) as? PdfName)?.value ?: return null }
             else -> return null
         }
-        val parms = when (val d = s.dict["DecodeParms"]) {
+        val parms = when (val d = resolve(s.dict["DecodeParms"])) {
             is PdfDict -> listOf(d)
-            is PdfArray -> d.items.map { it as? PdfDict }
+            is PdfArray -> d.items.map { resolve(it) as? PdfDict }
             else -> emptyList()
         }
         var data = s.data
         for ((i, f) in filters.withIndex()) {
+            val parm = parms.getOrNull(i)
             data = when (f) {
                 "FlateDecode", "Fl" -> inflate(data) ?: return null
+                "LZWDecode", "LZW" -> lzw(data, (parm?.get("EarlyChange") as? PdfNumber)?.int ?: 1) ?: return null
+                "ASCIIHexDecode", "AHx" -> asciiHex(data)
+                "ASCII85Decode", "A85" -> ascii85(data) ?: return null
+                "RunLengthDecode", "RL" -> runLength(data)
                 "Crypt" -> data // handled by the decryption already
                 else -> return null
             }
-            val parm = parms.getOrNull(i)
-            if (parm != null && (f == "FlateDecode" || f == "Fl")) data = unpredict(data, parm) ?: return null
+            if (parm != null && f in PREDICTED) data = unpredict(data, parm) ?: return null
         }
         return data
+    }
+
+    /** LZW as PDF has it: 9-12 bit codes, 256 clear, 257 end; [early] 1: the width grows one code early. */
+    private fun lzw(data: ByteArray, early: Int): ByteArray? {
+        val prefix = IntArray(4096)
+        val suffix = ByteArray(4096)
+        val first = ByteArray(4096)
+        val length = IntArray(4096)
+        for (c in 0 until 256) { prefix[c] = -1; suffix[c] = c.toByte(); first[c] = c.toByte(); length[c] = 1 }
+        val out = ByteArrayOutputStream(minOf(maxOf(64, data.size * 3), 1 shl 20))
+        val tmp = ByteArray(4096)
+        fun emit(code: Int) {
+            var c = code
+            var n = length[code]
+            while (c >= 0 && n > 0) { tmp[--n] = suffix[c]; c = prefix[c] }
+            out.write(tmp, 0, length[code])
+        }
+        var bitBuf = 0L
+        var bitCount = 0
+        var p = 0
+        var width = 9
+        var next = 258
+        var prev = -1
+        while (true) {
+            while (bitCount < width && p < data.size) { bitBuf = (bitBuf shl 8) or (data[p++].toLong() and 0xff); bitCount += 8 }
+            if (bitCount < width) break
+            val code = ((bitBuf shr (bitCount - width)) and ((1L shl width) - 1)).toInt()
+            bitCount -= width
+            when {
+                code == 256 -> { width = 9; next = 258; prev = -1; continue }
+                code == 257 -> break
+                prev < 0 -> { if (code > 255) break; emit(code); prev = code; continue }
+                code > next || next >= 4096 && code == next -> break // damaged: keep what decoded
+            }
+            val newFirst = if (code < next) first[code] else first[prev]
+            if (next < 4096) {
+                prefix[next] = prev
+                suffix[next] = newFirst
+                first[next] = first[prev]
+                length[next] = length[prev] + 1
+                next++
+            }
+            emit(code)
+            if (out.size() > MAX_INFLATED) throw PdfException("a stream is too large when decompressed")
+            prev = code
+            if (next + early >= (1 shl width) && width < 12) width++
+        }
+        return out.toByteArray()
+    }
+
+    private fun asciiHex(data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(data.size / 2 + 1)
+        var high = -1
+        for (b in data) {
+            val c = b.toInt() and 0xff
+            if (c == '>'.code) break
+            val v = PdfParser.hex(c)
+            if (v < 0) continue
+            if (high < 0) high = v else { out.write(high * 16 + v); high = -1 }
+        }
+        if (high >= 0) out.write(high * 16)
+        return out.toByteArray()
+    }
+
+    private fun ascii85(data: ByteArray): ByteArray? {
+        val out = ByteArrayOutputStream(data.size)
+        val group = IntArray(5)
+        var n = 0
+        for (b in data) {
+            val c = b.toInt() and 0xff
+            if (c == '~'.code) break
+            if (PdfParser.isSpace(c)) continue
+            if (c == 'z'.code && n == 0) { repeat(4) { out.write(0) }; continue }
+            if (c < '!'.code || c > 'u'.code) return null
+            group[n++] = c - '!'.code
+            if (n == 5) {
+                var v = 0L
+                for (d in group) v = v * 85 + d
+                for (sh in intArrayOf(24, 16, 8, 0)) out.write(((v shr sh) and 0xff).toInt())
+                n = 0
+            }
+        }
+        if (n > 1) { // a last group of n characters: n - 1 bytes
+            for (k in n until 5) group[k] = 84
+            var v = 0L
+            for (d in group) v = v * 85 + d
+            for (k in 0 until n - 1) out.write(((v shr (24 - 8 * k)) and 0xff).toInt())
+        }
+        return out.toByteArray()
+    }
+
+    private fun runLength(data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(data.size * 2)
+        var p = 0
+        while (p < data.size) {
+            val l = data[p++].toInt() and 0xff
+            when {
+                l == 128 -> break
+                l < 128 -> { val n = minOf(l + 1, data.size - p); out.write(data, p, n); p += n }
+                p < data.size -> { val b = data[p++].toInt(); repeat(257 - l) { out.write(b) } }
+            }
+            if (out.size() > MAX_INFLATED) throw PdfException("a stream is too large when decompressed")
+        }
+        return out.toByteArray()
     }
 
     private fun inflate(data: ByteArray): ByteArray? {
@@ -675,6 +789,7 @@ class PdfFile(val buf: ByteArray) {
         const val MAX_XREF_BYTES = 64L shl 20 // decoded xref data of the whole chain
         const val MAX_INFLATED = 64 shl 20    // one xref or object stream, decompressed
         const val MAX_OBJSTM_CACHE = 32L shl 20
+        private val PREDICTED = setOf("FlateDecode", "Fl", "LZWDecode", "LZW")
         val FREE = Entry(0, 65535)
     }
 }

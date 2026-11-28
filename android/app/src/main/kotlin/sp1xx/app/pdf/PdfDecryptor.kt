@@ -1,12 +1,8 @@
 package sp1xx.app.pdf
 
-import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.security.GeneralSecurityException
-import java.util.Locale
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
@@ -68,7 +64,7 @@ object PdfDecryptor {
             write(pdf, sec, (encRef as? PdfRef)?.num, catalogMetadata, output)
         } catch (e: PdfException) {
             return Result.Unsupported("The PDF is damaged (${e.message}).", false, encrypted = true)
-        } catch (_: NoSpace) {
+        } catch (_: PdfCopy.NoSpace) {
             return Result.Unsupported(NO_SPACE, true, encrypted = true)
         } catch (e: IOException) { // writing the copy (a full disk)
             return Result.Unsupported("$NO_SPACE (${e.message})", true, encrypted = true)
@@ -78,106 +74,16 @@ object PdfDecryptor {
         return Result.Decrypted
     }
 
-    private class NoSpace : IOException("not enough free storage")
-
     private const val NO_SPACE = "There is not enough free storage to decrypt this PDF. Free some space and try again."
 
-    private fun write(pdf: PdfFile, sec: StandardSecurity, encryptNum: Int?, catalogMetadata: Int?, output: File) {
-        val part = File(output.path + ".part")
-        // overlapping objects of a damaged file must not grow without end...
-        val runaway = pdf.buf.size * 16L + (64L shl 20)
-        // ...nor fill the device
-        val room = (output.absoluteFile.parentFile?.usableSpace ?: 0L) - (16L shl 20)
-        try {
-            // the objects written: numbers, offsets and generations, sorted by number at the end
-            var wNum = IntArray(1024)
-            var wOff = LongArray(1024)
-            var wGen = IntArray(1024)
-            var count = 0
-            var pos = 0L
-            BufferedOutputStream(FileOutputStream(part), 1 shl 16).use { os ->
-                fun put(b: ByteArray) {
-                    if (pos + b.size > runaway) throw PdfException("the PDF's objects overlap; it is too large to decrypt")
-                    if (pos + b.size > room) throw NoSpace()
-                    os.write(b)
-                    pos += b.size
-                }
-                put("%PDF-${version(pdf.buf)}\n%âãÏÓ\n".toByteArray(Charsets.ISO_8859_1))
-                // plain objects first, then each object stream's members together (decoded once)
-                val order = pdf.entries.keys.sortedWith(compareBy({ pdf.entries[it]?.stream ?: -1 },
-                    { pdf.entries[it]?.index ?: 0 }, { it }))
-                for (num in order) {
-                    if (num == encryptNum) continue
-                    val e = pdf.entries[num] ?: continue
-                    if (e === PdfFile.FREE) continue
-                    val obj: PdfObject
-                    val gen: Int
-                    if (e.compressed) {
-                        // strings in object streams are not encrypted themselves (the stream was)
-                        obj = pdf.load(num) ?: continue
-                        gen = 0
-                    } else {
-                        val ind = pdf.objectAt(e) ?: continue
-                        gen = ind.gen // the key uses the generation the object was written with
-                        obj = decryptObject(ind.obj, num, gen, sec, 0, num == catalogMetadata)
-                    }
-                    if (obj is PdfStream && obj.dict.name("Type").let { it == "XRef" || it == "ObjStm" }) continue
-                    // written as the xref had it (what references use), in an entry's five digits
-                    val outGen = (if (e.compressed) 0 else e.gen).coerceIn(0, 65535)
-                    if (count == wNum.size) {
-                        wNum = wNum.copyOf(count * 2)
-                        wOff = wOff.copyOf(count * 2)
-                        wGen = wGen.copyOf(count * 2)
-                    }
-                    wNum[count] = num
-                    wOff[count] = pos
-                    wGen[count] = outGen
-                    count++
-                    val bo = ByteArrayOutputStream(if (obj is PdfStream) obj.data.size + 256 else 256)
-                    bo.write("$num $outGen obj\n".toByteArray(Charsets.ISO_8859_1))
-                    PdfWriter.write(obj, bo)
-                    bo.write("\nendobj\n".toByteArray(Charsets.ISO_8859_1))
-                    put(bo.toByteArray())
-                }
-                // the table: the free head, then one subsection per run of numbers
-                val xref = pos
-                put("xref\n0 1\n0000000000 65535 f \n".toByteArray(Charsets.ISO_8859_1))
-                // (number << 32 | index): sorting these sorts by number (numbers are unique)
-                val keys = LongArray(count) { (wNum[it].toLong() shl 32) or it.toLong() }
-                keys.sort()
-                val nums = IntArray(count) { (keys[it] ushr 32).toInt() }
-                var i = 0
-                while (i < nums.size) {
-                    var j = i
-                    while (j + 1 < nums.size && nums[j + 1] == nums[j] + 1) j++
-                    put("${nums[i]} ${j - i + 1}\n".toByteArray(Charsets.ISO_8859_1))
-                    var k = i
-                    while (k <= j) { // in pieces: a run may hold a million objects
-                        val sb = StringBuilder()
-                        val stop = minOf(j, k + 4095)
-                        for (m in k..stop) {
-                            val ix = keys[m].toInt()
-                            sb.append(String.format(Locale.ROOT, "%010d %05d n \n", wOff[ix], wGen[ix])) // ASCII digits in every locale
-                        }
-                        put(sb.toString().toByteArray(Charsets.ISO_8859_1))
-                        k = stop + 1
-                    }
-                    i = j + 1
-                }
-                val t = PdfDict()
-                t.map["Size"] = PdfNumber.of((nums.lastOrNull()?.toLong() ?: 0L) + 1)
-                for ((k, v) in pdf.trailer.map) if (k !in DROPPED_TRAILER_KEYS) t.map[k] = v
-                val bo = ByteArrayOutputStream()
-                bo.write("trailer\n".toByteArray(Charsets.ISO_8859_1))
-                PdfWriter.write(t, bo)
-                bo.write("\nstartxref\n$xref\n%%EOF\n".toByteArray(Charsets.ISO_8859_1))
-                put(bo.toByteArray())
+    private fun write(pdf: PdfFile, sec: StandardSecurity, encryptNum: Int?, catalogMetadata: Int?, output: File) =
+        PdfCopy.write(pdf, output) { num, gen, obj, compressed ->
+            when {
+                num == encryptNum -> null
+                compressed -> obj // strings in object streams are not encrypted themselves (the stream was)
+                else -> decryptObject(obj, num, gen, sec, 0, num == catalogMetadata)
             }
-            if (!part.renameTo(output)) throw IOException("cannot write ${output.name}")
-        } finally {
-            part.delete()
         }
-    }
 
     /**
      * [o] (of object [num] [gen]) with its strings and stream data decrypted;
@@ -296,13 +202,5 @@ object PdfDecryptor {
         }
     }
 
-    /** "1.7" from the header, or 1.7 if it is unreadable. */
-    private fun version(buf: ByteArray): String {
-        val head = String(buf, 0, minOf(buf.size, 1024), Charsets.ISO_8859_1)
-        return Regex("%PDF-(\\d\\.\\d)").find(head)?.groupValues?.get(1) ?: "1.7"
-    }
-
-    private val DROPPED_TRAILER_KEYS = setOf("Size", "Encrypt", "Prev", "XRefStm", "Type", "W", "Index",
-        "Filter", "DecodeParms", "Length")
     const val MAX_INPUT = 96L shl 20
 }

@@ -305,6 +305,9 @@ class PdfParser(
         return if (pos > start) v else null
     }
 
+    /** A keyword (a content-stream operator, say) at [pos]; "" at a delimiter. */
+    fun readWord(): String = readKeyword()
+
     private fun readKeyword(): String {
         val start = pos
         while (pos < end) {
