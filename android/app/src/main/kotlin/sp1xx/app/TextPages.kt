@@ -175,7 +175,7 @@ class TextPages(text: String, private val title: String, val paper: Paper, val s
             }
             val layout = StaticLayout.Builder.obtain(s, start, end, paint, width)
                 .setIncludePad(false)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                .setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE)
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                 .build()
             var from = 0

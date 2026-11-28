@@ -1,6 +1,7 @@
 package sp1xx.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -15,7 +16,9 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -55,6 +58,7 @@ class PrintPanel(private val activity: Activity) {
         val error: String?,      // the document cannot be prepared
     )
 
+    private var passwordDialog: AlertDialog? = null
     private var prepared: Prepared? = null
     private var prepareGen = 0 // bumped by every change: older results are dropped
     private var quiet = false  // the panel itself is setting controls
@@ -283,6 +287,7 @@ class PrintPanel(private val activity: Activity) {
 
     fun destroy() {
         destroyed = true
+        closePasswordDialog()
         main.removeCallbacks(ticker)
         main.removeCallbacks(prepareTask)
         main.removeCallbacks(slowNotice)
@@ -305,6 +310,7 @@ class PrintPanel(private val activity: Activity) {
     }
 
     private fun open(load: () -> Document) {
+        closePasswordDialog() // a newer document replaces one waiting for its password
         docText.text = "Opening…"
         doc = null
         prepared = null
@@ -320,24 +326,147 @@ class PrintPanel(private val activity: Activity) {
                     result.getOrNull()?.dir?.let { d -> if (d != Session.activeDocDir) d.deleteRecursively() }
                     return@post
                 }
+                val e = result.exceptionOrNull()
+                if (e is Documents.PasswordNeeded) {
+                    askPassword(e.locked, gen)
+                    return@post
+                }
                 loading = false
-                result.onSuccess {
-                    doc = it
-                    quiet = true // a new document: all pages, first page first
-                    pagesEdit.setText("")
-                    pagesEdit.error = null
-                    reverse.isChecked = false
-                    quiet = false
-                    showFormat(it)
-                    docText.text = "${it.name}: preparing the pages…"
-                    prepare()
-                }.onFailure {
+                result.onSuccess { loaded(it) }.onFailure {
                     doc = null
                     docText.text = "Cannot open the document: ${it.message ?: it}"
                 }
                 render()
             }
         }
+    }
+
+    /** Shows a newly opened document. */
+    private fun loaded(d: Document) {
+        doc = d
+        quiet = true // a new document: all pages, first page first
+        pagesEdit.setText("")
+        pagesEdit.error = null
+        reverse.isChecked = false
+        quiet = false
+        showFormat(d)
+        docText.text = "${d.name}: preparing the pages…"
+        prepare()
+    }
+
+    /**
+     * Asks for the password of [locked] (load [gen]) until it opens or the
+     * user gives up. The password is only kept in memory, with the document.
+     */
+    private fun askPassword(locked: Documents.Locked, gen: Int) {
+        docText.text = "“${locked.name}” is protected by a password."
+        val field = EditText(activity).apply {
+            hint = "Password"
+            isSingleLine = true // first: it would replace the password masking set by inputType
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = EditorInfo.IME_ACTION_DONE
+        }
+        val show = CheckBox(activity).apply {
+            text = "Show password"
+            setOnCheckedChangeListener { _, on ->
+                val at = field.selectionEnd
+                field.inputType = InputType.TYPE_CLASS_TEXT or
+                    if (on) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+                field.setSelection(at.coerceIn(0, field.length()))
+            }
+        }
+        val status = text("", 14f).apply {
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE // read out by TalkBack
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(field)
+            addView(show)
+            addView(status)
+        }
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("Password needed")
+            .setMessage("“${locked.name}” is protected. Enter its password to print it.")
+            .setView(box)
+            .setPositiveButton("Open", null) // set below: a wrong password keeps the dialog open
+            .setNegativeButton("Cancel", null)
+            .create()
+        passwordDialog = dialog
+        var checking = false
+        fun giveUp() {
+            if (passwordDialog !== dialog) return
+            passwordDialog = null
+            dialog.dismiss()
+            loading = false
+            if (locked.dir != Session.activeDocDir) locked.dir.deleteRecursively()
+            docText.text = "Not opened: “${locked.name}” needs its password."
+            render()
+        }
+        fun submit() {
+            if (checking) return
+            checking = true
+            val password = field.text.toString()
+            field.error = null
+            status.text = "Checking…"
+            status.setTextColor(docText.currentTextColor)
+            status.visibility = View.VISIBLE
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+            io.execute {
+                val result = runCatching { Documents.unlock(activity, locked, password) }
+                main.post {
+                    checking = false
+                    if (destroyed || gen != loadGen || passwordDialog !== dialog) return@post // replaced meanwhile
+                    val e = result.exceptionOrNull()
+                    if (e is Documents.WrongPassword) {
+                        status.text = when {
+                            password.isEmpty() -> "Enter the password."
+                            e.detail != null -> e.detail
+                            else -> "Wrong password. Try again."
+                        }
+                        status.setTextColor(Color.rgb(0xd3, 0x2f, 0x2f))
+                        field.error = status.text // also read when the field has focus
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                        field.selectAll()
+                        return@post
+                    }
+                    passwordDialog = null
+                    dialog.dismiss()
+                    loading = false
+                    result.onSuccess { loaded(it) }.onFailure {
+                        if (locked.dir != Session.activeDocDir) locked.dir.deleteRecursively()
+                        docText.text = "Cannot open the document: ${it.message ?: it}"
+                    }
+                    render()
+                }
+            }
+        }
+        field.setOnEditorActionListener { _, action, event ->
+            // the keyboard's Done, or Enter on a hardware keyboard (IME_NULL before Android 14)
+            val go = if (event == null) action == EditorInfo.IME_ACTION_DONE
+            else event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+            if (go) submit()
+            true
+        }
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnCancelListener { giveUp() } // Back
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { giveUp() }
+            field.requestFocus()
+        }
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.show()
+        render()
+    }
+
+    /** Closes the password dialog without its Cancel action (a newer document, or the screen goes). */
+    private fun closePasswordDialog() {
+        val d = passwordDialog ?: return
+        passwordDialog = null
+        d.setOnCancelListener(null)
+        d.dismiss()
     }
 
     /** Shows the settings of [d]'s format. */

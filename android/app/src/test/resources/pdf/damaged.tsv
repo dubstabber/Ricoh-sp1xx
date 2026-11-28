@@ -1,0 +1,12 @@
+# file	twin	user password	expected: same | decrypted | unsupported | any
+d_truncated_linearized.pdf	twin_pike_linearized.pdf	user-lin	same
+d_truncated_midfile.pdf	twin_pike_linearized.pdf	user-lin	any
+d_truncated_tail.pdf	twin_pike_classic.pdf	user-r3	same
+d_wrong_length.pdf	twin_hand.pdf	user-len	same
+d_bad_xref_offsets.pdf	twin_pike_classic.pdf	user-r6n	same
+d_bad_startxref_xrefstm.pdf	twin_pike_objstm.pdf	user-r6	same
+d_startxref_off_by_one_xrefstm.pdf	twin_pike_objstm.pdf	user-r6	same
+d_bad_encrypt_dict.pdf	twin_hand.pdf	user-badenc	unsupported
+d_huge_length.pdf	twin_hand.pdf	user-huge	same
+d_bad_aes_padding.pdf	twin_hand.pdf	user-pad	decrypted
+d_prev_loop.pdf	twin_incremental_classic.pdf	user-inc3	same

@@ -240,16 +240,18 @@ class ImagesSource(
 
 /**
  * A PDF document, rendered by Android's PdfRenderer one strip at a time.
- * The defaults are those of Android's Print menu.
+ * The defaults are those of Android's Print menu. [password] opens a
+ * protected file where Android's renderer takes one ([PdfAccess]).
  */
 class PdfSource(
     file: File,
     private val scale: Scale = Scale.AUTO,
     private val orientation: Orientation = Orientation.AUTO,
+    password: String? = null,
 ) : PageSource() {
     private val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    private val renderer = try { PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
-    private var page: PdfRenderer.Page? = null
+    private val renderer = try { PdfAccess.open(fd, password) } catch (e: Throwable) { fd.close(); throw e }
+    private var page: PdfAccess.Page? = null
     override val pageCount get() = renderer.pageCount
 
     override fun render(index: Int, strip: Bitmap, top: Int, sx: Float, sy: Float, paper: Paper) {
@@ -270,8 +272,7 @@ class PdfSource(
         val clip = android.graphics.Rect(kotlin.math.floor(box.left).toInt(), kotlin.math.floor(box.top).toInt(),
             kotlin.math.ceil(box.right).toInt(), kotlin.math.ceil(box.bottom).toInt())
         if (!clip.intersect(0, 0, strip.width, strip.height)) return
-        if (Build.VERSION.SDK_INT >= 35) Annotations.render(p, strip, clip, m)
-        else p.render(strip, clip, m, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+        p.render(strip, clip, m)
     }
 
     override fun close() {
@@ -286,19 +287,6 @@ class PdfSource(
                 fd.close()
             }
         }
-    }
-
-    /** Android 15+: also print text and highlight annotations. */
-    @android.annotation.TargetApi(35)
-    private object Annotations {
-        private val params = android.graphics.pdf.RenderParams.Builder(
-            android.graphics.pdf.RenderParams.RENDER_MODE_FOR_PRINT)
-            .setRenderFlags(android.graphics.pdf.RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS or
-                android.graphics.pdf.RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS)
-            .build()
-
-        fun render(p: PdfRenderer.Page, strip: Bitmap, clip: android.graphics.Rect, m: Matrix) =
-            p.render(strip, clip, m, params)
     }
 }
 

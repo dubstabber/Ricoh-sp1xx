@@ -61,4 +61,20 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        unitTests.all { test ->
+            test.maxHeapSize = "256m" // about a phone's: the decryptor's memory limits must hold
+            // -Psp1xx.pdfCorpus=DIR: also decrypt the cases in DIR/cases.tsv;
+            // -Psp1xx.pdfOut=DIR: keep the decrypted copies there
+            for (key in listOf("sp1xx.pdfCorpus", "sp1xx.pdfOut")) {
+                project.findProperty(key)?.let { test.systemProperty(key, it.toString()) }
+            }
+        }
+    }
+}
+
+dependencies {
+    // host-side unit tests of the PDF decryptor (not in the app)
+    testImplementation("junit:junit:4.13.2")
 }

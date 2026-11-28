@@ -1,0 +1,41 @@
+# file	password ("-" empty)	expected: decrypted | wrong | unsupported | unsupported-final	marker in the output	what it covers
+a_r6_cf_indirect.pdf	secret	decrypted	HELLO SECRET	indirect /CF in /Encrypt
+b_r4_rc4_40_zeroext.pdf	secret	decrypted	HELLO SECRET	V4 40-bit key zero-padded to 16 (Acrobat, pdf.js 19484)
+d_r4_aes_len40.pdf	secret	decrypted	HELLO SECRET	AESV2 with a 40-bit file key
+g_r3_empty_owner.pdf	secret	decrypted	HELLO SECRET	empty owner password
+g_r3_empty_owner.pdf	-	wrong		an empty password is not the (empty) owner password
+g_r6_empty_owner.pdf	secret	decrypted	HELLO SECRET	empty owner password, R6
+g_r6_empty_owner.pdf	-	wrong		an empty password is not the (empty) owner password, R6
+e_r2_v2_len128.pdf	secret	decrypted	HELLO SECRET	R2 with /Length 128 (pdfium key length)
+h_r3_greek_lowbyte.pdf	Ωmega	decrypted	HELLO SECRET	password stored as low bytes of its characters
+m_r6_nometa_pagexmp.pdf	secret	decrypted	xmpmeta	EncryptMetadata false: only the catalog XMP is clear
+meta_mismatch.pdf	user-noprint	decrypted	pikepdf corpus	EncryptMetadata false, key made without the FFFFFFFF tag
+meta_mismatch.pdf	owner-noprint	decrypted	pikepdf corpus	same, owner password
+pubsec.pdf	-	unsupported-final		certificate (public-key) encryption
+offbyone2.pdf	user	decrypted	Hello reader test	table "1 N" starting with the free head; incremental update
+incr_objstm26_junk.pdf	user	decrypted	[0 0 300 300]	rebuild: the later object stream wins; junk after %%EOF
+noarrayend.pdf	user	decrypted	Hello reader test	array missing ]
+nodictend.pdf	user	decrypted	Hello reader test	dictionary missing >>
+highnum.pdf	-	decrypted	Hello reader test	object number near 8 million
+hipage.pdf	user	decrypted	Page object 4200000	page object 4200000
+hgen_123456.pdf	user	decrypted	Header gen 123456	header generation 123456, xref 0
+hybrid3_full.pdf	user	decrypted	Hybrid file	hybrid file: free XRefStm rows must not hide table objects
+noend_10000.pdf.gz	-	decrypted	Hello reader test	DoS: wrong /Length, no endstream (output used to be GBs)
+rebuild_20000.pdf.gz	secret	decrypted	Hello reader test	DoS: rebuild with streams lacking endstream
+trailer_100000.pdf.gz	secret	decrypted	Hello reader test	DoS: 100000 "trailer(" in a rebuild
+objstm_9.pdf.gz	-	decrypted	Hello reader test	DoS: members interleaved over 9 object streams
+objstm_n3.pdf.gz	-	decrypted	Hello reader test	DoS/memory: object streams declaring /N 8000000
+xrefstm_4000b.pdf.gz	secret	decrypted	Hello reader test	DoS: 4000 sections sharing one /XRefStm
+pred_4000.pdf.gz	secret	decrypted	Hello reader test	DoS: huge PNG predictor rows on tiny xref streams
+r6_bad_oe.pdf	secret	decrypted	HELLO SECRET	R6 with a damaged /OE: the user password still works
+r6_bad_oe.pdf	owner	wrong		R6 with a damaged /OE: /Perms refuses the owner key
+r6_bad_ue.pdf	owner	decrypted	HELLO SECRET	R6 with a damaged /UE: the owner password still works
+r6_bad_ue.pdf	secret	wrong		R6 with a damaged /UE: /Perms refuses the user key
+v4_nocfm_rc4.pdf	secret	decrypted	HELLO SECRET	crypt filter without /CFM, RC4 as pdfium reads it
+v4_undef_eff.pdf	secret	decrypted	HELLO SECRET	/EFF naming an undefined filter: StmF
+r3_u16.pdf	secret	decrypted	HELLO SECRET	/U of 16 bytes
+num_trailer_200k_1.pdf.gz	-	wrong		DoS: a 200 KB malformed number (regex backtracking)
+lenref_rebuild_300_500k.pdf.gz	-	wrong		DoS: streams whose /Length points at a huge array
+neg_bomb_30000.pdf	-	decrypted		DoS: compressed entries naming a bad object stream
+hyb3_e1_s3.pdf	user	decrypted		hybrid file whose /XRefStm cannot be read: rebuilt
+enc_shift8.pdf	user-r3	decrypted	pikepdf corpus	one wrong xref offset (the page tree): found by its header

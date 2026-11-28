@@ -20,6 +20,7 @@ import android.printservice.PrintService
 import android.printservice.PrinterDiscoverySession
 import java.io.File
 import java.io.FileInputStream
+import sp1xx.app.pdf.PdfDecryptor
 import java.util.concurrent.Executors
 
 /**
@@ -148,7 +149,7 @@ class UsbPrintService : PrintService() {
                         file.outputStream().use { input.copyTo(it) }
                     }
                 }
-                PdfSource(file).use { it.pageCount }
+                printable(file)
             }
             main.post {
                 if (active !== next) { // canceled meanwhile
@@ -158,11 +159,41 @@ class UsbPrintService : PrintService() {
                 if (copied.isFailure) {
                     finish(next, -1, "Cannot read the document: ${copied.exceptionOrNull()?.message}")
                 } else {
-                    next.file = file
+                    next.file = copied.getOrNull()
                     startPrinting(next)
                 }
             }
         }
+    }
+
+    /**
+     * [file], or a decrypted copy if only its permissions are protected
+     * (Android's renderer refused it); there is no one to ask for a password.
+     */
+    private fun printable(file: File): File {
+        var refused: java.io.IOException? = null // Android cannot read it at all
+        try {
+            PdfSource(file).use { it.pageCount }
+            return file
+        } catch (_: SecurityException) {
+        } catch (e: java.io.IOException) {
+            refused = e
+        }
+        val plain = File(file.parentFile, "decrypted.pdf")
+        val needsPassword = java.io.IOException("the PDF is protected by a password. " +
+            "Open it with SP 1xx Printer to enter the password and print it.")
+        when (val r = PdfDecryptor.decrypt(file, "", plain)) {
+            PdfDecryptor.Result.Decrypted -> {}
+            PdfDecryptor.Result.WrongPassword -> throw needsPassword
+            is PdfDecryptor.Result.Unsupported -> throw when {
+                refused != null && !r.encrypted -> refused
+                // Android asked for a password and opens the file with one: our limits are not the problem
+                refused == null && !r.noPasswordHelps && PdfAccess.takesPasswords -> needsPassword
+                else -> java.io.IOException(r.reason)
+            }
+        }
+        PdfSource(plain).use { it.pageCount }
+        return plain
     }
 
     /** Hands a ready job to Session once the printer is free and open. */

@@ -85,8 +85,10 @@ object Session {
     fun init(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
-        // left by a process that died mid-job (nothing runs yet in this one)
+        // left by a process that died mid-job (nothing runs yet in this one); the
+        // documents may be decrypted copies of protected PDFs
         File(app.cacheDir, "printjobs").deleteRecursively()
+        File(app.cacheDir, "docs").deleteRecursively()
         app.cacheDir.listFiles { f -> f.name.startsWith("spool-") && f.name.endsWith(".bin") }
             ?.forEach { it.delete() }
         usbManager = app.getSystemService(UsbManager::class.java)

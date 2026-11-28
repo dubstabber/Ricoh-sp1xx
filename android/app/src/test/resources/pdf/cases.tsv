@@ -1,0 +1,40 @@
+# file	twin	user password	owner password	notes ("-" = empty password)
+q_r2_rc4_40.pdf	twin_pike_classic.pdf	user-r2	owner-r2	RC4-40
+q_r3_rc4_128_objstm.pdf	twin_pike_objstm.pdf	user-r3o	owner-r3o	RC4-128
+q_r4_aes128_meta.pdf	twin_pike_objstm.pdf	user-r4	owner-r4	AES-128 (AESV2)
+q_r4_aes128_nometa.pdf	twin_pike_classic.pdf	user-r4n	owner-r4n	AES-128 (AESV2)
+q_r4_rc4_128_v4_nometa.pdf	twin_pike_classic.pdf	user-r4rc4	owner-r4rc4	RC4-128 (V4 crypt filter /V2)
+q_r4_linearized.pdf	twin_pike_linearized.pdf	user-lin	owner-lin	AES-128 (AESV2)
+q_r5_aes256.pdf	twin_pike_objstm.pdf	user-r5	owner-r5	AES-256 (AESV3)
+q_r6_aes256.pdf	twin_pike_objstm.pdf	user-r6	owner-r6	AES-256 (AESV3)
+q_r6_aes256_nometa.pdf	twin_pike_classic.pdf	user-r6n	owner-r6n	AES-256 (AESV3)
+q_r3_owner_only.pdf	twin_pike_classic.pdf	-	owner-only-r3	RC4-128
+q_r4_owner_only.pdf	twin_pike_classic.pdf	-	owner-only-r4	AES-128 (AESV2)
+q_r6_owner_only.pdf	twin_pike_objstm.pdf	-	owner-only-r6	AES-256 (AESV3)
+q_r6_utf8_nonascii.pdf	twin_pike_objstm.pdf	pässwörd	Öwnér-Paß✓	AES-256 (AESV3)
+q_r3_latin1_nonascii.pdf	twin_pike_classic.pdf	pässwörd	öwner-r3	RC4-128
+q_r4_latin1_nonascii.pdf	twin_pike_classic.pdf	pässwörd	öwner-r4	AES-128 (AESV2)
+q_r4_pdfdoc_euro.pdf	twin_pike_classic.pdf	Preis€100	owner-euro	AES-128 (AESV2)
+q_r4_print_disallowed.pdf	twin_pike_classic.pdf	user-noprint	owner-noprint	AES-128 (AESV2)
+q_r6_lowres_print_only.pdf	twin_pike_objstm.pdf	user-lowres	owner-lowres	AES-256 (AESV3)
+q_r3_long_password.pdf	twin_pike_classic.pdf	This-is-a-long-RC4-password-0123456789-abcdef	owner-long-r3	RC4-128
+q_r6_long_password_qpdf_untruncated.pdf	twin_pike_objstm.pdf	Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-passw	owner-long-r6	AES-256 (AESV3)
+p_aes256_r5.pdf	twin_pypdf.pdf	py-user-r5	py-owner-r5	AES-256 (AESV3)
+p_aes256.pdf	twin_pypdf.pdf	py-user-aes256	py-owner-aes256	AES-256 (AESV3)
+p_r6_saslprep.pdf	twin_pypdf.pdf	ﬁle pass	py-owner-sasl	AES-256 (AESV3)
+p_rc4_128_latin1.pdf	twin_pypdf.pdf	kënnwört	py-owner-l1	RC4-128
+p_r6_long_password.pdf	twin_pypdf.pdf	Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-password-Long-AES-256-passw	py-owner-long	AES-256 (AESV3)
+g_r2_rc4_40.pdf	twin_gs_classic.pdf	gs-user-r2	gs-owner-r2	RC4-40	fonts-differ
+g_r3_rc4_128_objstm.pdf	twin_gs_objstm.pdf	gs-user-r3	gs-owner-r3	RC4-128	fonts-differ
+g_r3_utf8_password.pdf	twin_gs_classic.pdf	pässwörd	gs-öwner	RC4-128	fonts-differ
+lo_r3_rc4_128.pdf	twin_lo_pdf17.pdf	lö-user	lo-owner	RC4-128
+lo_r6_aes256.pdf	twin_lo_pdf20.pdf	lö-user-256	lo-owner-256	AES-256 (AESV3)
+h_r4_crypt_filter.pdf	twin_hand.pdf	user-cf	owner-cf	AES-128 (AESV2)
+h_r4_strf_identity.pdf	twin_hand.pdf	user-strf	owner-strf	AES-128 (AESV2) streams, strings unencrypted
+h_r4_stmf_identity.pdf	twin_hand.pdf	user-stmf	owner-stmf	AES-128 (AESV2) strings, streams unencrypted
+h_r4_two_crypt_filters.pdf	twin_hand.pdf	user-2cf	owner-2cf	AESV2 streams + RC4 (V2) strings
+h_r6_attachments_only.pdf	twin_hand.pdf	att-üser	att-owner	AES-256, only embedded files (/EFF /StdCF; StmF = StrF = Identity)
+h_r3_generations.pdf	twin_hand.pdf	user-gen	owner-gen	RC4-128
+h_r4_generations_nometa.pdf	twin_hand.pdf	user-gen4	owner-gen4	AES-128 (AESV2)
+i_r3_incremental.pdf	twin_incremental_classic.pdf	user-inc3	owner-inc3	RC4-128
+i_r6_incremental_xrefstm.pdf	twin_incremental_objstm.pdf	user-inc6	owner-inc6	AES-256 (AESV3)

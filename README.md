@@ -225,6 +225,16 @@ commands, opened through Android's USB permission system with libusb.
     paper's size, else fitted; Fit to printable area; Actual size),
     orientation (Auto turns landscape pages; Portrait; Landscape), last page
     first.
+  * Password-protected PDFs: the app asks for the password (the user or the
+    owner password). On Android 15 and newer, Android's own renderer opens
+    them; on older versions (and for files Android refuses) the app decrypts
+    a copy itself (the Standard security handler, revisions 2-6: RC4,
+    AES-128 and AES-256; up to 96 MB). Neither needs Google Play or its
+    system updates. The decrypted copy stays in the app's private cache while
+    the document is open and is deleted when the next one opens or the app
+    restarts; the password is never stored. A PDF whose only protection is
+    an owner password (no password to open it) opens without asking. Files
+    encrypted for certificate holders are not supported.
   * Photos: fit to page, fill the page (crop) or actual size from the
     file's own resolution (PNG pHYs, JPEG JFIF or EXIF; photos without one
     are fitted), orientation, margins.

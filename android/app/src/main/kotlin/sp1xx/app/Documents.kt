@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
+import sp1xx.app.pdf.PdfDecryptor
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -29,11 +30,15 @@ sealed class Document(val name: String, val dir: File, val note: String) {
     /** How the settings work out for this document, for the user ("" if nothing to say). */
     open fun remarks(paper: Paper, styles: Styles): String = ""
 
-    class Pdf(name: String, dir: File, note: String, val file: File, val pages: Int) :
+    /**
+     * [password] opens [file] through Android's renderer; files decrypted by
+     * [PdfDecryptor] need none.
+     */
+    class Pdf(name: String, dir: File, note: String, val file: File, val pages: Int, private val password: String?) :
         Document(name, dir, note) {
         override fun pageCount(paper: Paper, styles: Styles) = pages
         override fun open(paper: Paper, styles: Styles, maxImageSide: Int): PageSource =
-            PdfSource(file, styles.pdfScale, styles.pdfOrientation)
+            PdfSource(file, styles.pdfScale, styles.pdfOrientation, password)
     }
 
     class Photos(name: String, dir: File, note: String, val photos: List<Photo>) :
@@ -85,11 +90,26 @@ sealed class Document(val name: String, val dir: File, val note: String) {
 
 /** Copies shared files into the app's cache and works out what they are. */
 object Documents {
+    /**
+     * A PDF copied to [file] that opens only with its password;
+     * [platformChecks]: Android's renderer got as far as asking for it (else
+     * only our decryptor can tell whether a password is right).
+     */
+    class Locked(val name: String, val dir: File, val note: String, val file: File, val platformChecks: Boolean = true)
+
+    /** Thrown by [load]: ask for the password and call [unlock]. */
+    class PasswordNeeded(val locked: Locked) : IOException("The PDF is protected by a password.")
+
+    /** Thrown by [unlock]; [detail] replaces "Wrong password" when the file may be at fault too. */
+    class WrongPassword(val detail: String? = null) : IOException(detail ?: "Wrong password.")
+
     /** Reads [uris] (worker thread); only the first is used unless they are photos. */
     fun load(context: Context, uris: List<Uri>, hint: String?): Document {
         val dir = newDir(context)
         try {
             return loadInto(context, dir, uris, hint)
+        } catch (e: PasswordNeeded) {
+            throw e // its file stays for unlock()
         } catch (e: Throwable) {
             dir.deleteRecursively()
             throw e
@@ -131,8 +151,7 @@ object Documents {
         if (type == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)) {
             val f = File(dir, "document.pdf")
             copy(first, f)
-            val n = PdfSource(f).use { it.pageCount }
-            return Document.Pdf(name, dir, onlyFirst, f, n)
+            return openPdf(context, Locked(name, dir, onlyFirst, f))
         }
         if (type == "text/html" || name.endsWith(".html", true) || name.endsWith(".htm", true))
             throw IOException("Web pages print from the browser's own Print menu.")
@@ -171,6 +190,86 @@ object Documents {
         val skipped = uris.size - photos.size
         val note = if (skipped > 0) "$skipped item${if (skipped == 1) " is" else "s are"} not a photo and will be skipped." else ""
         return Document.Photos(if (photos.size == 1) name else "${photos.size} photos", dir, note, photos)
+    }
+
+    /** Opens a PDF that may be protected; [PasswordNeeded] if it needs a password. */
+    private fun openPdf(context: Context, l: Locked): Document {
+        try {
+            val n = PdfSource(l.file).use { it.pageCount } // also files with an owner password only
+            return Document.Pdf(l.name, l.dir, l.note, l.file, n, null)
+        } catch (_: SecurityException) { // protected: below
+        } catch (e: Exception) {
+            return openRefused(l, e as? IOException ?: IOException(e.message ?: e.toString(), e))
+        }
+        // Protected. An empty password still opens it if only its permissions are
+        // protected and Android's renderer refused it anyway.
+        try {
+            return unlock(context, l, "")
+        } catch (_: WrongPassword) {
+        }
+        throw PasswordNeeded(l)
+    }
+
+    /**
+     * A file Android's renderer cannot read at all ([e]): encryption it does
+     * not handle (Acrobat's short keys) is decrypted here, other encryption
+     * (certificates) explained, anything else reported as Android saw it.
+     */
+    private fun openRefused(l: Locked, e: IOException): Document {
+        val plain = File(l.dir, "decrypted.pdf")
+        when (val r = PdfDecryptor.decrypt(l.file, "", plain)) {
+            PdfDecryptor.Result.Decrypted -> return openDecrypted(l, plain)
+            // Android cannot read it even before a password: only our decryptor can check one
+            PdfDecryptor.Result.WrongPassword -> throw PasswordNeeded(Locked(l.name, l.dir, l.note, l.file, platformChecks = false))
+            is PdfDecryptor.Result.Unsupported -> throw if (r.encrypted) IOException(r.reason, e) else e
+        }
+    }
+
+    /**
+     * Opens [l] with [password] (worker thread): through Android's renderer
+     * where it takes passwords, else (or if it refuses the file) through a
+     * copy decrypted by [PdfDecryptor]. Throws [WrongPassword].
+     */
+    fun unlock(context: Context, l: Locked, password: String): Document {
+        PdfAccess.forceDecryptor = BuildConfig.DEBUG && // adb: touch files/force-decryptor
+            File(context.getExternalFilesDir(null), "force-decryptor").exists()
+        val platform = PdfAccess.takesPasswords && l.platformChecks
+        var refused: IOException? = null // Android took the password but cannot read the file
+        if (platform && password.isNotEmpty()) {
+            try {
+                val n = PdfSource(l.file, password = password).use { it.pageCount }
+                return Document.Pdf(l.name, l.dir, l.note, l.file, n, password)
+            } catch (_: SecurityException) { // a wrong password, or encryption Android cannot read
+            } catch (e: IOException) {
+                refused = IOException("The PDF is damaged and cannot be opened (${e.message ?: e}).", e)
+            }
+        }
+        val plain = File(l.dir, "decrypted.pdf")
+        when (val r = PdfDecryptor.decrypt(l.file, password, plain)) {
+            PdfDecryptor.Result.Decrypted -> {}
+            PdfDecryptor.Result.WrongPassword -> throw refused ?: WrongPassword()
+            is PdfDecryptor.Result.Unsupported -> when {
+                refused != null -> throw refused
+                r.noPasswordHelps -> throw IOException(r.reason)
+                // no password tried yet: ask, Android's renderer may open it with one
+                platform && password.isEmpty() -> throw WrongPassword()
+                // Android refused this password and we cannot check it: wrong, or the file is damaged
+                platform && r.encrypted -> throw WrongPassword("Wrong password, or the PDF's encryption data is damaged.")
+                platform -> throw WrongPassword()
+                else -> throw IOException(r.reason)
+            }
+        }
+        return openDecrypted(l, plain)
+    }
+
+    private fun openDecrypted(l: Locked, plain: File): Document {
+        try {
+            val n = PdfSource(plain).use { it.pageCount }
+            return Document.Pdf(l.name, l.dir, l.note, plain, n, null)
+        } catch (e: Exception) {
+            plain.delete()
+            throw IOException("The decrypted PDF cannot be read: ${e.message ?: e}", e)
+        }
     }
 
     private fun displayName(context: Context, uri: Uri): String {
