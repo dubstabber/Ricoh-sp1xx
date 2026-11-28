@@ -349,14 +349,22 @@ static int job_log_status(ricoh_dev_t *dev, const tracker_t *t) {
  * misfeed it reads "Error" although the job goes on once the paper is
  * fixed (seen on an SP 112SU). So a result only counts when the printer is
  * idle (ready or in energy saver) on two polls in a row.
+ *
+ * Returns JOB_CANCELLED when the printer cancelled the job (Stop on the
+ * printer), else JOB_DONE (printed, "failed", or no result to wait for).
+ * The printer's verdict goes out as a WARNING: CUPS keeps a warning as the
+ * job's job-printer-state-message once the job has ended, an INFO line it
+ * clears, so clients (the Android app, through a print server) can tell.
  */
-static void wait_for_job(ricoh_dev_t *dev, const tracker_t *t) {
+enum { JOB_DONE, JOB_CANCELLED };
+
+static int wait_for_job(ricoh_dev_t *dev, const tracker_t *t) {
   time_t start = time(NULL), idle_since = 0;
   bool reported_flip = false, listed = false;
   int idle_polls = 0;
 
   if (!t->timestamp[0])
-    return; /* not a stream we can identify */
+    return JOB_DONE; /* not a stream we can identify */
   while (!canceled && time(NULL) - start < 3600) {
     int st;
     struct timespec pause = {JOB_POLL_MS / 1000,
@@ -381,21 +389,22 @@ static void wait_for_job(ricoh_dev_t *dev, const tracker_t *t) {
     if (st >= 0)
       listed = true;
     else if (!listed && time(NULL) - start >= 30)
-      return; /* never showed up in the job log: nothing to follow */
+      return JOB_DONE; /* never showed up in the job log: nothing to follow */
     if (idle_polls < 2)
       continue; /* printing, waiting for the stack, paper error ... */
     if (st == 0) {
       fprintf(stderr, "INFO: Printed.\n");
-      return;
+      return JOB_DONE;
     }
     if (st == 1 || st == 2) {
-      fprintf(stderr, "INFO: The printer reports the job as %s.\n",
+      fprintf(stderr, "WARNING: The printer reports the job as %s.\n",
               st == 1 ? "cancelled" : "failed");
-      return;
+      return st == 1 ? JOB_CANCELLED : JOB_DONE;
     }
     if (time(NULL) - idle_since >= 60)
-      return; /* idle for a minute but still "Processing": give up */
+      return JOB_DONE; /* idle for a minute but still "Processing": give up */
   }
+  return JOB_DONE;
 }
 
 /* pjl_finish sink for end_earlier_job: gives up when the printer takes no
@@ -701,9 +710,12 @@ int main(int argc, char *argv[]) {
   } else {
     fprintf(stderr, "INFO: Sent %zu bytes; waiting for the printer.\n",
             total);
-    /* A cancel now only stops the waiting: the printer has the data. */
-    wait_for_job(&dev, &tracker);
-    result = CUPS_BACKEND_OK;
+    /* A cancel now only stops the waiting: the printer has the data.
+       Stop on the printer cancels the job in CUPS too ("canceled at
+       device"); unlike a failure exit this never stops the queue. */
+    result = wait_for_job(&dev, &tracker) == JOB_CANCELLED
+                 ? CUPS_BACKEND_CANCEL
+                 : CUPS_BACKEND_OK;
   }
   poll_status(&dev, true);
 

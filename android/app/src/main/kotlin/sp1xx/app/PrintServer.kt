@@ -1,6 +1,7 @@
 package sp1xx.app
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -18,7 +19,7 @@ data class PrintServer(val host: String, val port: Int, val queue: String, val m
     private val path get() = "printers/$queue"
 
     /** "192.168.88.7" or "192.168.88.7:8631". */
-    val address get() = if (port == DEFAULT_PORT) host else "$uriHost:$port"
+    val address get() = if (port == DEFAULT_PORT) uriHost else "$uriHost:$port"
 
     /** "Ricoh SP 112SU" from "Ricoh SP 112SU DDST, ricoh-sp1xx 1.0.0". */
     val modelName get() = model.substringBefore(',').removeSuffix(" DDST").trim().ifEmpty { "Ricoh SP 1xx" }
@@ -140,6 +141,7 @@ data class PrintServer(val host: String, val port: Int, val queue: String, val m
             "com.ricoh-service-call" to "Service call: the printer needs repair",
             "com.ricoh-memory" to "Printer memory full",
             "com.ricoh-cooling" to "Cooling down",
+            "com.ricoh-open-front-cover" to "Open the front cover",
             "connecting-to-device" to "The print server cannot find the printer",
             "paused" to "Paused on the print server",
             "offline" to "Printer offline",
@@ -162,11 +164,17 @@ data class PrintServer(val host: String, val port: Int, val queue: String, val m
         fun find(address: String): List<PrintServer> {
             val text = address.trim()
             if (text.isEmpty()) throw IOException("Enter the print server's address.")
-            val uri = runCatching { URI(if ("://" in text) text else "ipp://$text") }.getOrNull()
+            val withScheme = when {
+                "://" in text -> text
+                text.count { it == ':' } > 1 && '[' !in text -> "ipp://[$text]" // a bare IPv6 address
+                else -> "ipp://$text"
+            }
+            val uri = runCatching { URI(withScheme) }.getOrNull()
             val host = uri?.host?.removePrefix("[")?.removeSuffix("]")
                 ?: throw IOException("\"$text\" is not an address.")
             val port = uri.port.takeIf { it > 0 } ?: DEFAULT_PORT
-            val named = uri.path.orEmpty().trim('/').removePrefix("printers/").takeIf { it.isNotEmpty() && '/' !in it }
+            val path = uri.path.orEmpty().trim('/')
+            val named = path.removePrefix("printers/").takeIf { path.startsWith("printers/") && it.isNotEmpty() && '/' !in it }
             val found = if (named != null) {
                 val s = PrintServer(host, port, named, "")
                 listOf(s.copy(model = s.status().model))
@@ -214,15 +222,33 @@ class NetPrint(private val server: PrintServer) {
     private var render: RenderJob? = null
     private var connection: HttpURLConnection? = null
     private var jobId = 0
-    private var cancelSent = false
+    private var cancelWanted = false    // the user cancelled
+    private var cancelDelivered = false // the server answered a Cancel-Job
 
     fun cancel(now: Boolean) {
         val id = synchronized(lock) {
+            cancelWanted = true
             render?.cancel(now)
-            connection?.disconnect()
-            if (jobId != 0 && !cancelSent) { cancelSent = true; jobId } else 0
+            // Until the whole document is written the server has no job, and
+            // cutting the connection drops it. Once it is written the server
+            // may have made the job already: wait for its id, cancel it there.
+            if (sent < size) connection?.disconnect()
+            if (jobId != 0 && !cancelDelivered) jobId else 0
         }
-        if (id != 0) runCatching { server.cancel(id) } // the job may have ended meanwhile
+        if (id != 0) sendCancel(id)
+    }
+
+    /** Cancel-Job; only an answer counts as sent (follow() tries again otherwise). */
+    private fun sendCancel(id: Int) {
+        val answered = try {
+            server.cancel(id)
+            true
+        } catch (e: Ipp.StatusException) {
+            true // answered: the job may have ended meanwhile
+        } catch (e: IOException) {
+            false
+        }
+        if (answered) synchronized(lock) { cancelDelivered = true }
     }
 
     /** Blocks until the job has ended (call it on a print thread). */
@@ -246,31 +272,29 @@ class NetPrint(private val server: PrintServer) {
                 synchronized(lock) { render = null }
             }
             if (r.code != 0 || cancel.level != 0)
-                return if (r.code == -1) r else r.copy(code = 1, message = "Nothing was sent to the printer.")
+                return if (r.code == -1) r else r.copy(code = 1, message = NOTHING_SENT)
             if (options.capture != null) { // debug: keep the stream, send nothing
                 out.copyTo(File(options.capture), overwrite = true) // to external storage
                 return r
             }
-            phase = Phase.SEND
             size = out.length()
+            phase = Phase.SEND
             val id = try {
                 server.submit(out, title, { sent = it }) { c -> synchronized(lock) { connection = c } }
             } catch (e: IOException) {
-                if (cancel.level != 0) return r.copy(code = 1, message = "Nothing was sent to the printer.")
+                if (cancel.level != 0) return r.copy(code = 1, message = NOTHING_SENT)
                 return r.copy(code = -1, message = "Cannot send the job to the print server: ${e.message}")
             } finally {
                 synchronized(lock) { connection = null }
             }
             out.delete()
-            var cancelNow = false
-            synchronized(lock) {
+            val cancelNow = synchronized(lock) {
                 jobId = id
-                cancelNow = cancel.level != 0 && !cancelSent
-                if (cancelNow) cancelSent = true
+                cancelWanted && !cancelDelivered
             }
-            if (cancelNow) runCatching { server.cancel(id) }
+            if (cancelNow) sendCancel(id)
             phase = Phase.REMOTE
-            return follow(id, r)
+            return follow(id, r, cancel)
         } finally {
             out.delete()
             spool.delete()
@@ -278,16 +302,21 @@ class NetPrint(private val server: PrintServer) {
     }
 
     /** Polls the job on the server until it has ended. */
-    private fun follow(id: Int, r: Printer.PrintResult): Printer.PrintResult {
-        var failures = 0
+    private fun follow(id: Int, r: Printer.PrintResult, cancel: Printer.CancelToken): Printer.PrintResult {
+        var answered = SystemClock.uptimeMillis() // awake time: deep sleep is not server silence
         while (true) {
             Thread.sleep(POLL_MS)
+            if (synchronized(lock) { cancelWanted && !cancelDelivered }) sendCancel(id)
             val j = try {
-                server.job(id).also { failures = 0 }
+                server.job(id).also { answered = SystemClock.uptimeMillis() }
             } catch (e: Ipp.StatusException) {
                 return r.copy(message = "The print server no longer lists the job.")
             } catch (e: IOException) {
-                if (++failures * POLL_MS >= LOST_MS)
+                val silent = SystemClock.uptimeMillis() - answered
+                if (cancel.level != 0 && silent >= CANCEL_LOST_MS)
+                    return r.copy(code = 1, message = "The print server does not answer, so the job " +
+                        "may still print there.")
+                if (silent >= LOST_MS)
                     return r.copy(message = "Sent to the print server, which no longer answers: " +
                         "the printer may still print it.")
                 continue
@@ -299,13 +328,20 @@ class NetPrint(private val server: PrintServer) {
                 6 -> "Stopped on the print server" + if (msg.isNotEmpty()) ": $msg" else ""
                 else -> remote
             }
+            // The backend reports the printer's verdict as a warning, which
+            // CUPS keeps as the job's message; Stop on the printer also ends
+            // the job as canceled at the device.
+            val printerCancelled = "reports the job as cancelled" in msg ||
+                j.reasons.any { it.endsWith("canceled-at-device") }
             when (j.state) {
-                7 -> return r.copy(code = 1, message = "The print server stopped the job.")
+                7 -> return r.copy(code = 1, message = if (printerCancelled)
+                    "The printer reports the job as cancelled." else "The print server stopped the job.")
                 8 -> return r.copy(code = -1, message = "The print server aborted the job" +
                     if (msg.isNotEmpty()) ": $msg" else ".")
                 9 -> return when {
-                    "reports the job as cancelled" in msg -> r.copy(code = 1, message = "The printer reports the job as cancelled.")
-                    "reports the job as failed" in msg -> r.copy(code = -1, message = "The printer reports the job as failed.")
+                    printerCancelled -> r.copy(code = 1, message = "The printer reports the job as cancelled.")
+                    "reports the job as failed" in msg ->
+                        r.copy(code = -1, message = "The printer reports the job as failed.")
                     else -> r
                 }
             }
@@ -314,6 +350,8 @@ class NetPrint(private val server: PrintServer) {
 
     companion object {
         private const val POLL_MS = 2000L
-        private const val LOST_MS = 90_000L
+        private const val LOST_MS = 90_000L        // no answer: stop following
+        private const val CANCEL_LOST_MS = 15_000L // no answer after a cancel
+        private const val NOTHING_SENT = "Nothing was sent to the printer."
     }
 }

@@ -232,7 +232,7 @@ JNIEXPORT jlong JNICALL Java_sp1xx_app_Native_printBegin(
   if (j->capture_path[0]) {
     if ((j->capture = fopen(j->capture_path, "wb")) == NULL) {
       free(j);
-      sp1xx_throw_io(env, "Cannot create the capture file.");
+      sp1xx_throw_io(env, "Cannot create the print file (is the storage full?).");
       return 0;
     }
     rc = 0;
@@ -471,6 +471,10 @@ JNIEXPORT jint JNICALL Java_sp1xx_app_Native_printEnd(JNIEnv *env, jclass cls,
   }
   if (j->abort_now)
     return 1;
+  /* The last buffered part of a file holds the job end: a stream that
+   * did not reach the file whole must not count as printed. */
+  if (j->capture != NULL && fflush(j->capture) != 0)
+    j->out.failed = true;
   if (!ok || j->out.failed) {
     if (!j->error[0] && (spool_failed || j->out.failed))
       set_error(j, "%s", j->out.failed ? out_failure(j)

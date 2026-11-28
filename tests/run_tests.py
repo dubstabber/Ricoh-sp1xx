@@ -608,7 +608,9 @@ class FakePrinter(unittest.TestCase):
         env["FAKEUSB_JOB_STATUS"] = "1"
         r = subprocess.run([FAKE_BACKEND, "1", "u", "t", "1", ""], input=stream,
                            capture_output=True, env=env, timeout=60)
-        self.assertIn("reports the job as cancelled", r.stderr.decode())
+        # a warning, so CUPS keeps it as the job's message after the job
+        self.assertIn("WARNING: The printer reports the job as cancelled.", r.stderr.decode())
+        self.assertEqual(r.returncode, 5, r.stderr)  # CUPS_BACKEND_CANCEL: canceled at device
 
     def test_backend_keeps_following_after_a_misfeed(self):
         # Seen on hardware: after a misfeed the job log says "Error" while
@@ -627,7 +629,7 @@ class FakePrinter(unittest.TestCase):
         self.assertIn("INFO: Front sides printed", err)
         self.assertIn("STATE: -com.ricoh-flip-stack-report", err)  # cleared
         self.assertTrue(err.rstrip().endswith(
-            ("INFO: Printed.", "INFO: The printer reports the job as failed.")),
+            ("INFO: Printed.", "WARNING: The printer reports the job as failed.")),
             err[-300:])
         self.assertIn("STATE: +com.ricoh-flip-stack-report", err)
         # still following after the prompt: the reason is cleared later

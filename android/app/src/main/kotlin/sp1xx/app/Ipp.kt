@@ -183,6 +183,9 @@ object Ipp {
                 else -> "The print server answered HTTP $code."
             }))
         }
+        val type = c.contentType.orEmpty()
+        if (!type.startsWith("application/ipp", ignoreCase = true))
+            throw ServerAnswer(IOException("This address answers, but not as an IPP print server."))
         return c.inputStream.use { parse(it) }
     }
 
@@ -199,8 +202,16 @@ object Ipp {
     /** Parses a response; values of collections are skipped. */
     fun parse(input: InputStream): Response {
         val data = input.readBytes()
-        val b = ByteBuffer.wrap(data)
         if (data.size < 9) throw ServerAnswer(IOException("The print server sent a short answer."))
+        return try {
+            parse(data)
+        } catch (e: RuntimeException) { // lengths past the end and the like
+            throw ServerAnswer(IOException("The print server sent an answer that is not valid IPP.", e))
+        }
+    }
+
+    private fun parse(data: ByteArray): Response {
+        val b = ByteBuffer.wrap(data)
         b.short // version
         val status = b.short.toInt() and 0xffff
         b.int // request id

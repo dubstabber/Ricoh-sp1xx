@@ -217,7 +217,7 @@ class MainActivity : Activity() {
                 refreshLater(30000)
             }
             p == null && Session.connecting != null -> showMessage("Connecting…", "", "busy", null)
-            p == null && Session.connectError != null -> {
+            p == null && Session.connectError != null && usb.deviceList.values.any(Printer::isPrinter) -> {
                 shownGeneration = -1
                 showMessage("Cannot open the printer", Session.connectError!!, "error", "Retry")
             }

@@ -81,7 +81,10 @@ New features ported from the Windows driver:
   The backend follows each job in the printer's own job log until it is
   printed, so a CUPS job stays active while the printer waits for the stack
   to be turned over and reports whether the printer completed, cancelled or
-  failed it.
+  failed it. A job cancelled on the printer (Stop) ends as cancelled in CUPS
+  too, and the printer's verdict stays as the job's message
+  (job-printer-state-message, which IPP clients such as the Android app
+  read).
 * **Cancel while the printer is stuck** (out of paper, misfeed): the
   backend stops within CUPS's kill delay and keeps the cut stream's
   position in `/var/cache/cups/ricohsp-SERIAL.cut`; the printer still holds
@@ -226,10 +229,14 @@ printers, and root is not in it. jbigkit is not packaged there, so
 `server-setup.sh` marks the Ricoh queues as shared and lets CUPS listen on
 its local networks only (`cupsctl --share-printers`). Avahi announces the
 printers. saned serves the scanner to the detected local networks
-(`--allow 192.168.1.0/24` picks them yourself). The script also opens
-631/tcp (IPP), 5353/udp (mDNS), 6566/tcp and 10000–10100/tcp (saned) on
-Wi-Fi and Ethernet: in `/etc/nftables.d` on postmarketOS, with firewalld on
-Fedora. `--no-scan` shares the printers only and `--undo` stops sharing.
+(`--allow 192.168.1.0/24` picks them yourself). Shared queues abort a
+failed job rather than stopping (`printer-error-policy=abort-job`), since
+nobody on another device could resume them. The script also opens 631/tcp
+(IPP), 5353/udp (mDNS), 6566/tcp and 10000–10100/tcp (saned): on Wi-Fi and
+Ethernet only with `/etc/nftables.d` (postmarketOS), as a firewalld service
+of its own (`ricoh-sp1xx`, default zone) on Fedora. `--no-scan` shares the
+printers only (also after an earlier run that shared the scanner), and
+`--undo` stops sharing.
 
 On the clients:
 

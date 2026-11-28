@@ -55,10 +55,14 @@ object Session {
         private set
     private var serverQuery = false
 
-    /** USB when the printer is plugged in, else the print server if set up. */
+    /**
+     * USB when the printer is open, the print server (if set up) while no
+     * printer is plugged in; none while a plugged-in printer is not open
+     * (connecting, no permission, failed).
+     */
     fun route(): Route? = when {
         printer != null -> Route.USB
-        server != null -> Route.NETWORK
+        server != null && usbManager.deviceList.values.none(Printer::isPrinter) -> Route.NETWORK
         else -> null
     }
 
@@ -118,8 +122,10 @@ object Session {
         // documents may be decrypted copies of protected PDFs
         File(app.cacheDir, "printjobs").deleteRecursively()
         File(app.cacheDir, "docs").deleteRecursively()
-        app.cacheDir.listFiles { f -> f.name.startsWith("spool-") && f.name.endsWith(".bin") }
-            ?.forEach { it.delete() }
+        app.cacheDir.listFiles { f ->
+            f.name.startsWith("spool-") && f.name.endsWith(".bin") ||
+                f.name.startsWith("net-") && f.name.endsWith(".prn") // a print-server job's stream
+        }?.forEach { it.delete() }
         usbManager = app.getSystemService(UsbManager::class.java)
         server = PrintServer.load(serverPrefs())
         val detached = object : BroadcastReceiver() {

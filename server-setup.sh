@@ -10,16 +10,17 @@
 #   ./server-setup.sh --no-scan    share the printers only
 #   ./server-setup.sh --undo       stop sharing
 #
-# CUPS serves its local networks only (@LOCAL), and the firewall rules added
-# here accept Wi-Fi and Ethernet only, never the cellular modem.
+# CUPS serves its local networks only (@LOCAL). With nftables (postmarketOS,
+# Alpine) the firewall rules added here accept Wi-Fi and Ethernet only, never
+# the cellular modem; with firewalld they go into the default zone.
 set -eu
 
 case " $* " in
-  *" -h "*|*" --help "*) sed -n '2,14p' "$0"; exit 0 ;;
+  *" -h "*|*" --help "*) sed -n '2,15p' "$0"; exit 0 ;;
 esac
-if [ "$(id -u)" -ne 0 ]; then
-  if command -v sudo >/dev/null 2>&1; then exec sudo "$0" "$@"; fi
-  exec doas "$0" "$@"
+if [ "$(id -u)" -ne 0 ]; then # through sh: works without the exec bit or ./
+  if command -v sudo >/dev/null 2>&1; then exec sudo sh "$0" "$@"; fi
+  exec doas sh "$0" "$@"
 fi
 
 ALLOW=""
@@ -43,6 +44,8 @@ done
 
 PATH="$PATH:/usr/sbin:/sbin"; export PATH
 NFT_FILE=/etc/nftables.d/50_ricoh_sp1xx.nft
+FWD_SERVICE=ricoh-sp1xx # a firewalld service of our own: undo touches nothing else
+FWD_FILE=/etc/firewalld/services/$FWD_SERVICE.xml
 SANED_CONF=/etc/sane.d/saned.conf
 MARK_BEGIN="# >>> ricoh-sp1xx (server-setup.sh)"
 MARK_END="# <<< ricoh-sp1xx"
@@ -161,11 +164,27 @@ write_nft() {
 }
 
 firewalld_on() { have firewall-cmd && firewall-cmd --state >/dev/null 2>&1; }
-firewalld_rules() { # add|remove
-  firewall-cmd --permanent --"$1"-service=ipp --"$1"-service=mdns >/dev/null || true
-  if [ "$SCAN" -eq 1 ] || [ "$1" = remove ]; then
-    firewall-cmd --permanent --"$1"-service=saned --"$1"-port="$DATA_PORTS"/tcp >/dev/null || true
-  fi
+firewalld_add() {
+  {
+    echo '<?xml version="1.0" encoding="utf-8"?>'
+    echo '<service>'
+    echo '  <short>Ricoh SP 1xx print server</short>'
+    echo '  <description>Printing (IPP), printer discovery (mDNS) and scanning (saned), opened by server-setup.sh of the ricoh-sp1xx driver.</description>'
+    echo '  <port protocol="tcp" port="631"/>'
+    echo '  <port protocol="udp" port="5353"/>'
+    if [ "$SCAN" -eq 1 ]; then
+      echo '  <port protocol="tcp" port="6566"/>'
+      echo "  <port protocol=\"tcp\" port=\"$DATA_PORTS\"/>"
+    fi
+    echo '</service>'
+  } > "$FWD_FILE"
+  firewall-cmd --reload >/dev/null # learn the new (or changed) service first
+  firewall-cmd --permanent --add-service="$FWD_SERVICE" >/dev/null 2>&1 || true # may be on already
+  firewall-cmd --reload >/dev/null
+}
+firewalld_remove() {
+  firewall-cmd --permanent --remove-service="$FWD_SERVICE" >/dev/null 2>&1 || true
+  rm -f "$FWD_FILE"
   firewall-cmd --reload >/dev/null
 }
 
@@ -174,30 +193,48 @@ restart_saned() {
   # systemd starts saned per connection (saned.socket): nothing to restart.
 }
 
-# CUPS lets only its SystemGroup change printers; Alpine and postmarketOS
-# ("SystemGroup lpadmin") leave root out of it.
-if have cupsctl && ! err=$(LC_ALL=C cupsctl 2>&1 >/dev/null); then
-  case "$err" in
-    *Forbidden*)
-      echo "CUPS does not let root change printers: root is not in CUPS's" >&2
-      echo "SystemGroup (/etc/cups/cups-files.conf). Add it, on Alpine and" >&2
-      echo "postmarketOS with: doas adduser root lpadmin" >&2
-      echo "then run ./server-setup.sh again." >&2
-      exit 1 ;;
-  esac
+if ! have cupsctl && [ "$UNDO" -eq 0 ]; then echo "CUPS is not installed." >&2; exit 1; fi
+if have cupsctl; then # (--undo without CUPS still removes the rest)
+  # lpstat and cupsctl need a running scheduler (OpenRC starts cupsd only
+  # when told to); setting up also starts it at boot.
+  if [ "$UNDO" -eq 1 ]; then
+    if is_systemd; then systemctl start cups.service >/dev/null 2>&1 || true
+    elif is_openrc; then rc-service cupsd status >/dev/null 2>&1 || rc-service cupsd start >/dev/null 2>&1 || true
+    fi
+  else
+    enable_service cups.service cupsd
+  fi
+  wait_cups
+
+  # CUPS lets only its SystemGroup change printers; Alpine and postmarketOS
+  # ("SystemGroup lpadmin") leave root out of it.
+  if ! err=$(LC_ALL=C cupsctl 2>&1 >/dev/null); then
+    case "$err" in
+      *Forbidden*)
+        echo "CUPS does not let root change printers: root is not in CUPS's" >&2
+        echo "SystemGroup (/etc/cups/cups-files.conf). Add it, on Alpine and" >&2
+        echo "postmarketOS with: doas adduser root lpadmin" >&2
+        echo "then run ./server-setup.sh again." >&2
+        exit 1 ;;
+    esac
+  fi
 fi
 
 # ------------------------------------------------------------------ undo
 
 if [ "$UNDO" -eq 1 ]; then
-  for q in $(ricoh_queues); do
-    lpadmin -p "$q" -o printer-is-shared=false && echo "Stopped sharing $q"
-  done
-  cupsctl --no-share-printers && wait_cups
+  if have cupsctl; then
+    for q in $(ricoh_queues); do
+      lpadmin -p "$q" -o printer-is-shared=false && echo "Stopped sharing $q"
+    done
+    cupsctl --no-share-printers && wait_cups
+  fi
   if [ -f "$NFT_FILE" ]; then
     rm -f "$NFT_FILE"; nft_reload; echo "Removed $NFT_FILE"
   fi
-  if firewalld_on; then firewalld_rules remove; echo "Removed the firewalld rules"; fi
+  if firewalld_on && [ -f "$FWD_FILE" ]; then
+    firewalld_remove; echo "Removed the firewalld service $FWD_SERVICE"
+  fi
   if [ -f "$SANED_CONF" ] && grep -qxF "$MARK_BEGIN" "$SANED_CONF"; then
     write_saned_conf; restart_saned
     echo "saned no longer serves the network (it stays installed and enabled)"
@@ -207,15 +244,12 @@ fi
 
 # ---------------------------------------------------------------- printing
 
-have cupsctl || { echo "CUPS is not installed." >&2; exit 1; }
 queues=$(ricoh_queues)
 if [ -z "$queues" ]; then
   echo "No Ricoh SP 1xx queue found: run ./install.sh with the printer connected" >&2
   echo "(or add one with lpadmin, see README.md), then run this again." >&2
   exit 1
 fi
-enable_service cups.service cupsd
-wait_cups
 echo "Sharing printers:"
 for q in $queues; do
   # A job that fails (USB write error) ends; the queue keeps taking jobs
@@ -264,6 +298,11 @@ if [ "$SCAN" -eq 1 ]; then
     fi
   fi
 fi
+if [ "$SCAN" -eq 0 ] && [ -f "$SANED_CONF" ] && grep -qxF "$MARK_BEGIN" "$SANED_CONF"; then
+  write_saned_conf # shared by an earlier run: no longer
+  restart_saned
+  echo "The scanner is no longer shared (saned stays installed)."
+fi
 
 # ---------------------------------------------------------------- firewall
 
@@ -279,10 +318,11 @@ if nft_dir_used; then
   nft_reload
   fw="Firewall: $NFT_FILE"
 elif firewalld_on; then
-  firewalld_rules add
-  fw="Firewall: firewalld services ipp, mdns$([ "$SCAN" -eq 1 ] && echo ", saned and ports $DATA_PORTS/tcp")"
+  firewalld_add
+  fw="Firewall: firewalld service $FWD_SERVICE in the default zone"
 else
-  fw="Firewall: if one is active, open 631/tcp and 5353/udp$([ "$SCAN" -eq 1 ] && echo ", 6566/tcp and $DATA_PORTS/tcp")"
+  fw="Firewall: if one is active, open 631/tcp and 5353/udp"
+  if [ "$SCAN" -eq 1 ]; then fw="$fw, 6566/tcp and $DATA_PORTS/tcp"; fi
 fi
 
 # ---------------------------------------------------------------- summary
