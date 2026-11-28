@@ -45,17 +45,33 @@ def _run(args, timeout):
 
 # ------------------------------------------------------------- discovery
 
+def split_net(device):
+    """(host, remote device name) for a scanner reached through saned
+    (net:HOST:ricoh2:libusb:004:005, net:[fd00::1]:...), else (None, device)."""
+    if not device.startswith("net:"):
+        return None, device
+    rest = device[4:]
+    if rest.startswith("["):
+        end = rest.find("]:")
+        return (rest[:end + 1], rest[end + 2:]) if end >= 0 else (rest, "")
+    host, _, remote = rest.partition(":")
+    return host, remote
+
+
 def parse_device_list(text):
-    """Parse `scanimage -f "%d\\t%v\\t%m\\t%t%n"` output."""
+    """Parse `scanimage -f "%d\\t%v\\t%m\\t%t%n"` output. A scanner
+    through saned has its `host` and no USB bus/address: those of its
+    libusb name are the server's."""
     found = []
     for line in text.splitlines():
         parts = line.split("\t")
         if len(parts) < 4 or not parts[0]:
             continue
         name, vendor, model, kind = parts[:4]
-        m = re.search(r"libusb:(\d+):(\d+)", name)
+        host = split_net(name)[0]
+        m = None if host else re.search(r"libusb:(\d+):(\d+)", name)
         found.append({"name": name, "vendor": vendor, "model": model,
-                      "type": kind,
+                      "type": kind, "host": host,
                       "bus": int(m.group(1)) if m else None,
                       "address": int(m.group(2)) if m else None})
     return found
@@ -71,7 +87,8 @@ def list_scanners(timeout=60):
 
 def label(s):
     text = ("%s %s" % (s.get("vendor", ""), s.get("model", ""))).strip()
-    return text or s["name"]
+    text = text or s["name"]
+    return "%s on %s" % (text, s["host"]) if s.get("host") else text
 
 
 def match_printer(scanners, printer):
@@ -86,13 +103,19 @@ def match_printer(scanners, printer):
 
 
 def preferred_index(scanners, printer):
-    """The printer's own scanner, else the first Ricoh one, else the first."""
+    """The printer's own scanner, else the first Ricoh one on this machine,
+    else the first Ricoh one through saned, else the first."""
     i = match_printer(scanners, printer)
     if i is not None:
         return i
-    for i, s in enumerate(scanners):
-        if s["name"].startswith("ricoh") or "ricoh" in s["vendor"].lower():
+    ricoh = [i for i, s in enumerate(scanners)
+             if backend_of(s["name"]).startswith("ricoh") or
+             "ricoh" in s["vendor"].lower()]
+    for i in ricoh:
+        if not scanners[i].get("host"):
             return i
+    if ricoh:
+        return ricoh[0]
     return 0 if scanners else None
 
 
@@ -165,14 +188,7 @@ def fallback_options(device):
 def backend_of(device):
     """The SANE backend of a device name: "ricoh2" for ricoh2:libusb:001:007,
     also through saned (net:HOST:ricoh2:..., net:[v6addr]:ricoh2:...)."""
-    if device.startswith("net:"):
-        rest = device[4:]
-        if rest.startswith("["):
-            end = rest.find("]:")
-            device = rest[end + 2:] if end >= 0 else ""
-        else:
-            device = rest.split(":", 1)[1] if ":" in rest else ""
-    return device.split(":", 1)[0]
+    return split_net(device)[1].split(":", 1)[0]
 
 
 def is_ricoh2(device):

@@ -2,7 +2,9 @@
 
 Environment: FAKESCAN_LOG (append the arguments), FAKESCAN_DELAY (seconds
 per band of rows), FAKESCAN_ERROR=busy (fail like a busy scanner),
-FAKESCAN_DEVICES=2 (a second scanner at 001:009), FAKESCAN_F_DELAY and
+FAKESCAN_DEVICES=2 (a second scanner at 001:009), FAKESCAN_DEVICES=net
+(the scanner only through saned on another machine, whose libusb name has
+the printer's bus and address), FAKESCAN_F_DELAY and
 FAKESCAN_A_DELAY (seconds before answering -f / -A), FAKESCAN_RICOH2=1 (an
 A4 page at 300 dpi as ricoh2 sends it: its unfilled first read buffer, 61200
 bytes of zeros with a few stray bytes, then the image).
@@ -25,6 +27,8 @@ if "-f" in args:
     devices = [DEVICE]
     if os.environ.get("FAKESCAN_DEVICES") == "2":
         devices.append("ricoh2:libusb:001:009")
+    elif os.environ.get("FAKESCAN_DEVICES") == "net":
+        devices = ["net:192.168.88.7:" + DEVICE]
     for dev in devices:
         fmt = args[args.index("-f") + 1]
         for k, v in (("%d", dev), ("%v", "Ricoh"),

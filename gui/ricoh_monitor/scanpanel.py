@@ -495,8 +495,11 @@ class ScanPanel(QWidget):
 
     def _device_note(self, dev):
         note = "SANE device %s" % dev
+        host = scanner.split_net(dev)[0]
         i = scanner.match_printer(self.scanners or [], self.printer)
-        if i is not None and self.scanners[i]["name"] == dev:
+        if host:
+            note += " (on %s, through its saned)" % host
+        elif i is not None and self.scanners[i]["name"] == dev:
             note += " (the selected printer's scanner)"
         self.device_note.setText(note)
 

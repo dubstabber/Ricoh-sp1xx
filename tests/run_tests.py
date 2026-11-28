@@ -914,6 +914,23 @@ class ScanHelpers(unittest.TestCase):
         self.assertEqual(self.sc.match_printer(found, printer), 0)
         self.assertIsNone(self.sc.match_printer(found, {"bus": 1, "address": 9}))
         self.assertEqual(self.sc.preferred_index(found[::-1], None), 1)
+        # Through saned the libusb name is the server's: never this printer.
+        found = self.sc.parse_device_list(
+            "net:192.168.88.7:ricoh2:libusb:001:007\tRicoh\tAficio SP-111SU/"
+            "SP-112SU\tflatbed scanner\n"
+            "net:[fd00::1]:ricoh2:libusb:002:003\tRicoh\tx\ty\n")
+        self.assertEqual([(s["host"], s["bus"], s["address"]) for s in found],
+                         [("192.168.88.7", None, None), ("[fd00::1]", None, None)])
+        self.assertIsNone(self.sc.match_printer(found, printer))
+        self.assertEqual(self.sc.label(found[0]),
+                         "Ricoh Aficio SP-111SU/SP-112SU on 192.168.88.7")
+        self.assertEqual(self.sc.preferred_index(found, printer), 0)
+        # A Ricoh scanner on this machine comes before one through saned.
+        both = found + self.sc.parse_device_list(
+            "ricoh2:libusb:003:004\tRicoh\tAficio\tflatbed scanner\n")
+        self.assertEqual(self.sc.preferred_index(both, None), 2)
+        self.assertEqual(self.sc.split_net("ricoh2:libusb:1:2"),
+                         (None, "ricoh2:libusb:1:2"))
 
     def test_short_pnm(self):
         # ricoh2 announces more lines than it sends: keep the complete rows.
@@ -1138,6 +1155,21 @@ class ScanTab(unittest.TestCase):
         self.assertEqual(img.pixelColor(10, 3480).red(), 255)  # filled
         self.assertEqual(img.pixelColor(2549, 3507).red(), 255)
         self.assertIn("2550 × 3508", self.panel.message.text())
+
+    def test_scanner_through_saned_is_not_the_printers(self):
+        # Only a scanner on another machine, whose libusb name happens to
+        # have the selected printer's bus and address (001:005).
+        p = self.panel
+        os.environ["FAKESCAN_DEVICES"] = "net"
+        p.find_scanners()
+        self.wait(lambda: p.dev_ready and not p.searching)
+        self.assertEqual(p.device_box.currentData(),
+                         "net:192.168.88.7:ricoh2:libusb:001:005")
+        self.assertTrue(p.device_box.currentText().endswith("on 192.168.88.7"))
+        self.assertIn("on 192.168.88.7, through its saned", p.device_note.text())
+        self.assertNotIn("selected printer's scanner", p.device_note.text())
+        self.assertIsNone(self.scanpanel.scanner.match_printer(p.scanners,
+                                                               p.printer))
 
     def test_color_pdf_then_numbering(self):
         self.scan("Gray", "300", "pdf")
