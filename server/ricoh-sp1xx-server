@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""ricoh-sp1xx-server - live printer status for the Android app.
+
+Runs on the print server next to CUPS and saned (server-setup.sh sets it up)
+and answers JSON over HTTP to the local network. It never touches USB
+itself: every reading and change runs the ricoh-sp1xx tool, one at a time.
+Readings are cached, and none are taken while the scanner is in use.
+Changing settings and printing reports need the PIN set with set-pin.
+
+  ricoh-sp1xx-server [--config PATH] [--port N] [--bind ADDR] [--tool PATH]
+                     [--sysfs PATH] [--port-file PATH]
+  ricoh-sp1xx-server set-pin|clear-pin [--config PATH]
+"""
+import argparse
+import contextlib
+import errno
+import getpass
+import grp
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONFIG = "/etc/ricoh-sp1xx/server.conf"
+PORT = 6631
+GROUP = "ricoh-sp1xx"  # the service's group: it may read the configuration
+API = "/api/v1/"
+MAX_BODY = 64 * 1024
+TOOL_TIMEOUT = 45
+LOCK_WAIT = 60
+PIN_ITERATIONS = 100000
+PIN_TRIES, PIN_WINDOW, PIN_LOCKOUT = 5, 600, 300  # wrong PINs, s, s
+
+# Seconds a reading is served from the cache. A failed one (no printer) is
+# retried soon whatever its kind; while printing, the status and failed
+# readings are read again at PRINTING_TTL. ?fresh=1 still reads at most
+# every FRESH_MIN seconds.
+TTL = {"status": 4, "info": 3600, "schema": 3600, "counters": 60,
+       "joblog": 20, "settings": 30}
+PRINTING_TTL = 10
+ERROR_TTL = 4
+FRESH_MIN = 2
+NAME_TTL = 60  # host names of allow= are looked up again after this
+
+COMMANDS = {"status": ["status"], "info": ["info"], "counters": ["counters"],
+            "joblog": ["joblog"], "schema": ["schema"], "settings": ["get"]}
+METHODS = {"hello": ("GET",), "state": ("GET",), "info": ("GET",),
+           "counters": ("GET",), "joblog": ("GET",), "schema": ("GET",),
+           "settings": ("GET", "POST"), "report": ("POST",)}
+STALE = {"settings": ("settings", "schema", "status"), "report": ("status",)}
+REPORTS = ("test", "config")
+NAME = re.compile(r"[a-z0-9_]{1,40}")
+PRODUCTS = ("0447", "0448", "0449")  # SP 112, SP 112SU, SP 112SF
+HELD = {"07": "printing", "ff": "scanning"}  # by bInterfaceClass
+SCANNING = ("The scanner is in use: live status comes back when the scan "
+            "has finished.")
+BUSY = {"printing": "The printer is printing: try again when the job has "
+                    "finished.",
+        "scanning": "The scanner is in use: try again when the scan has "
+                    "finished."}
+NO_PIN = "No PIN is set on the server: run server-setup.sh --pin there."
+DISABLED = "Changes are disabled on the server (RICOH_DISABLE_WRITES=1)."
+
+
+def log(msg):
+    try:
+        print(msg, file=sys.stderr, flush=True)
+    except OSError:
+        pass  # a log reader that went away must not stop the service
+
+
+def printable(text, limit):
+    """A client's text for the log: no terminal escapes, at most limit long."""
+    return "".join(c if c.isprintable() else "?" for c in text[:limit])
+
+
+class Refused(Exception):
+    """A request turned down: HTTP status, API error code and message."""
+
+    def __init__(self, status, code, message, headers=()):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+        self.headers = headers
+
+
+# ---------------------------------------------------------------- config
+
+def read_config(path):
+    """key=value lines; no file is an empty configuration."""
+    conf = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                key, eq, value = line.strip().partition("=")
+                if eq and not key.startswith("#"):
+                    conf[key.strip()] = value.strip()
+    except FileNotFoundError:
+        log("%s not found: only this machine may connect" % path)
+    return conf
+
+
+def parse_allow(words):
+    """(networks, host names) of an allow= line, in saned.conf's spelling
+    ([fd00::]/64). server-setup.sh --allow takes host names, like saned."""
+    nets, names = [], []
+    for word in words.split():
+        spec = word.replace("[", "").replace("]", "")
+        try:
+            nets.append(ipaddress.ip_network(spec, strict=False))
+        except ValueError:
+            if "/" in spec:
+                log("allow=: %s is not a network, left out" % word)
+            else:
+                names.append(spec)
+    return nets, names
+
+
+def resolve(names):
+    """The addresses of host names, as networks; unknown ones are left out."""
+    nets = []
+    for name in names:
+        try:
+            addrs = {a[4][0] for a in socket.getaddrinfo(name, None)}
+        except OSError:
+            log("allow=: cannot resolve %s for now" % name)
+            continue
+        nets += [ipaddress.ip_network(a.split("%")[0]) for a in addrs]
+    return nets
+
+
+def client_ip(addr):
+    """A client's address; IPv4 ones that reach "::" as ::ffff:a.b.c.d too."""
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def allowed(nets, addr):
+    ip = client_ip(addr)
+    return ip.is_loopback or any(ip in net for net in nets)
+
+
+# ------------------------------------------------------------------- PIN
+
+def hash_pin(pin, salt, iterations=PIN_ITERATIONS):
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, iterations)
+
+
+def parse_pin(stored):
+    """(iterations, salt, hash) of pbkdf2_sha256$N$SALT$HASH, else None."""
+    try:
+        algo, n, salt, digest = stored.split("$")
+        if algo == "pbkdf2_sha256" and int(n) > 0:
+            return int(n), bytes.fromhex(salt), bytes.fromhex(digest)
+    except ValueError:
+        pass
+    return None
+
+
+def valid_pin(pin):
+    # ASCII: the PIN travels in an HTTP header, which also drops outer spaces.
+    return (4 <= len(pin) <= 32 and pin == pin.strip()
+            and all(" " <= c <= "~" for c in pin))
+
+
+def chgrp(target, gid):
+    if gid >= 0:
+        try:
+            os.chown(target, -1, gid)
+        except PermissionError:
+            pass  # not root: the file keeps the caller's group
+
+
+def update_pin(path, line):
+    """Replace the pin= line of the configuration, keeping the other lines.
+
+    Returns whether it had one. The file holds the PIN's hash: only root
+    and the service's group may read it.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    kept = [l for l in lines if l.partition("=")[0].strip() != "pin"]
+    if line is None and len(kept) == len(lines):
+        return False
+    try:
+        gid = grp.getgrnam(GROUP).gr_gid
+    except KeyError:
+        gid = -1
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        os.makedirs(folder, 0o750)
+        chgrp(folder, gid)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".server.conf.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fd, 0o640)
+            chgrp(fd, gid)
+            fh.writelines(l + "\n" for l in kept + ([line] if line else []))
+            fh.flush()
+            os.fsync(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return len(kept) != len(lines)
+
+
+def set_pin(path):
+    if sys.stdin.isatty():
+        pin = getpass.getpass("New PIN (4-32 characters): ")
+        if getpass.getpass("The same PIN again: ") != pin:
+            sys.exit("The PINs differ: nothing was changed.")
+    else:
+        pin = sys.stdin.readline().rstrip("\r\n")
+    if not valid_pin(pin):
+        sys.exit("A PIN has 4 to 32 letters, digits, punctuation marks or "
+                 "inner spaces: nothing was changed.")
+    salt = secrets.token_bytes(16)
+    update_pin(path, "pin=pbkdf2_sha256$%d$%s$%s" % (
+        PIN_ITERATIONS, salt.hex(), hash_pin(pin, salt).hex()))
+    print("Set the PIN in %s: the service asks for it once restarted." % path)
+
+
+def clear_pin(path):
+    if update_pin(path, None):
+        print("Removed the PIN from %s: the service is read-only once "
+              "restarted." % path)
+    else:
+        print("No PIN is set in %s." % path)
+
+
+# ----------------------------------------------------------------- sysfs
+
+def attr(directory, name):
+    try:
+        with open(os.path.join(directory, name)) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def printer_state(sysfs, serial):
+    """(identity, busy) of the printer from sysfs, with no USB traffic.
+
+    The CUPS backend and SANE's ricoh2 hold their interface through usbfs
+    while they print or scan (the tool never claims one): class 07 is the
+    printer, ff the scanner. Without a serial every Ricoh counts, as the
+    tool may pick any of them.
+    """
+    root = os.path.join(sysfs, "bus", "usb", "devices")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return (), None
+    found, busy = [], None
+    for name in names:
+        dev = os.path.join(root, name)
+        if (":" in name or attr(dev, "idVendor") != "05ca"
+                or attr(dev, "idProduct") not in PRODUCTS
+                or serial and attr(dev, "serial") != serial):
+            continue
+        found.append((name, attr(dev, "devnum")))
+        for iface in (n for n in names if n.startswith(name + ":")):
+            path = os.path.join(root, iface)
+            try:
+                driver = os.readlink(os.path.join(path, "driver"))
+            except OSError:
+                continue
+            held = os.path.basename(driver) == "usbfs"
+            kind = HELD.get(attr(path, "bInterfaceClass"))
+            if held and kind and busy != "scanning":
+                busy = kind
+    return tuple(found), busy
+
+
+# --------------------------------------------------------------- service
+
+def tool_version(tool):
+    try:
+        out = subprocess.run([tool, "--version"], capture_output=True,
+                             text=True, timeout=10).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        out = []
+    return out[1] if len(out) == 2 else "1.0.0"
+
+
+def write_command(name, body):
+    """The tool command for a POST body; Refused (400) for a bad one."""
+    def bad(msg):
+        raise Refused(400, "bad_request", msg)
+
+    if body is None:
+        bad("The request body needs a Content-Length of at most 64 KiB.")
+    try:
+        req = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        bad("The request body is not JSON.")
+    if not isinstance(req, dict):
+        bad("The request body is not a JSON object.")
+    if name == "report":
+        if req.get("kind") not in REPORTS:
+            bad('"kind" is "test" or "config".')
+        return ["report", req["kind"]]
+    values = req.get("values")
+    if not isinstance(values, dict) or not 1 <= len(values) <= 64:
+        bad('"values" is an object of 1 to 64 settings.')
+    args = ["set"]
+    for key, value in values.items():
+        if not NAME.fullmatch(key):
+            bad("%r is not a setting name." % key[:64])
+        if isinstance(value, bool):
+            value = "1" if value else "0"
+        elif isinstance(value, int):
+            value = str(value)
+        elif not (isinstance(value, str) and len(value) <= 64
+                  and value.isprintable()):
+            bad("%s: a value is a number, true, false or up to 64 printable "
+                "characters." % key)
+        args.append("%s=%s" % (key, value))
+    return args
+
+
+class Service:
+    """All but HTTP: the cache, the tool, busy checks and the PIN."""
+
+    def __init__(self, conf, tool, sysfs):
+        self.tool, self.sysfs = tool, sysfs
+        self.serial = conf.get("serial") or None
+        self.allow, self.names = parse_allow(conf.get("allow", ""))
+        # Looked up when a client is not in the networks, not at start: at
+        # boot the service may come up before name resolution works.
+        self.named, self.named_at = [], None
+        self.name_lock = threading.Lock()
+        self.pin = parse_pin(conf.get("pin", ""))
+        if conf.get("pin") and self.pin is None:
+            log("The pin= line of the configuration is unreadable: set the "
+                "PIN again.")
+        if os.environ.get("RICOH_DISABLE_WRITES") == "1":
+            self.refusal = ("writes_disabled", DISABLED)
+        elif self.pin is None:
+            self.refusal = ("no_pin", NO_PIN)
+        else:
+            self.refusal = None
+        self.writes = self.refusal is None
+        self.version = tool_version(tool)
+        self.cache = {}  # kind -> (tool JSON, monotonic time it was read)
+        self.printers = None  # sysfs identity: a replugged printer is re-read
+        self.tool_lock = threading.Lock()
+        self.pin_lock = threading.Lock()
+        self.wrong = {}  # client -> times of its recent wrong PINs
+        self.locked = {}  # client -> end of its lockout
+
+    def allowed(self, addr):
+        if allowed(self.allow, addr):
+            return True
+        if not self.names:
+            return False
+        with self.name_lock:  # at most one lookup a minute, whoever knocks
+            now = time.monotonic()
+            if self.named_at is None or now - self.named_at >= NAME_TTL:
+                self.named, self.named_at = resolve(self.names), now
+            return allowed(self.named, addr)
+
+    def busy(self):
+        printers, busy = printer_state(self.sysfs, self.serial)
+        if printers != self.printers:  # plugged in, out or power-cycled
+            self.printers = printers
+            self.cache.clear()
+        return busy
+
+    @contextlib.contextmanager
+    def tool_slot(self):
+        if not self.tool_lock.acquire(timeout=LOCK_WAIT):
+            raise Refused(503, "busy", "The print server is busy with other "
+                          "requests: try again.")
+        try:
+            yield
+        finally:
+            self.tool_lock.release()
+
+    def run(self, args):
+        """The tool's JSON answer to one command, or {"error": ...}."""
+        cmd = [self.tool, "--json"]
+        if self.serial:
+            cmd += ["--serial", self.serial]
+        try:
+            r = subprocess.run(cmd + args, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=TOOL_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return {"error": "The printer did not answer within %d seconds: "
+                    "check its status before trying again." % TOOL_TIMEOUT}
+        except OSError as e:
+            return {"error": "Cannot run %s on the server: %s"
+                    % (self.tool, e.strerror)}
+        if r.returncode in (0, 1):
+            try:
+                data = json.loads(r.stdout.decode("utf-8", "replace"))
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                return data
+        err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        log("ricoh-sp1xx %s: exit status %d %s"
+            % (args[0], r.returncode, err[0] if err else ""))
+        return {"error": "ricoh-sp1xx %s failed (exit status %d)."
+                % (args[0], r.returncode)}
+
+    def lookup(self, kind, busy, fresh):
+        """The cached (data, time) to serve, or None to read the printer."""
+        now = time.monotonic()
+        entry = self.cache.get(kind)
+        good = entry if entry and "error" not in entry[0] else None
+        if busy == "scanning":  # not a single USB request next to a scan
+            return good or ({"error": SCANNING}, now)
+        if busy == "printing":
+            if good and kind != "status":
+                return good
+            ttl = PRINTING_TTL  # the status, or a failed reading
+        else:
+            ttl = TTL[kind] if good else ERROR_TTL
+        limit = FRESH_MIN if fresh else ttl
+        return entry if entry and now - entry[1] < limit else None
+
+    def read(self, kind, fresh=False):
+        """(data, age, busy) of a reading, from the cache while it is good."""
+        busy = self.busy()
+        hit = self.lookup(kind, busy, fresh)
+        if hit is None:
+            with self.tool_slot():
+                busy = self.busy()  # the wait may have taken a while
+                hit = self.lookup(kind, busy, fresh)
+                if hit is None:
+                    hit = (self.run(COMMANDS[kind]), time.monotonic())
+                    self.cache[kind] = hit
+        return hit[0], round(time.monotonic() - hit[1], 1), busy
+
+    def get(self, name, fresh):
+        if name == "hello":
+            return {"service": "ricoh-sp1xx", "api": 1,
+                    "version": self.version, "writes": self.writes,
+                    "writes_note": self.refusal[1] if self.refusal else ""}
+        if name == "state":
+            status, age, busy = self.read("status", fresh)
+            return {"busy": busy, "status": status, "age": age,
+                    "writes": self.writes}
+        data, age, busy = self.read(name, fresh)
+        if name == "schema" and "error" not in data:
+            data = dict(data, writes_enabled=self.writes)
+        return {"data": data, "age": age, "busy": busy}
+
+    def check_pin(self, client, pin):
+        if self.refusal:
+            raise Refused(403, *self.refusal)
+        if not pin:
+            # A 401 names a scheme (RFC 9110); some clients fail without one.
+            challenge = ("WWW-Authenticate", 'X-Ricoh-PIN realm="ricoh-sp1xx"')
+            raise Refused(401, "pin_required", "This needs the PIN set on "
+                          "the print server.", [challenge])
+        ip = client_ip(client)
+        with self.pin_lock:  # one check at a time: no guessing in parallel
+            now = time.monotonic()
+            if self.locked.get(ip, 0) > now:
+                wait = int(self.locked[ip] - now) + 1
+                minutes = -(-wait // 60)
+                when = "%d minutes" % minutes if minutes > 1 else "a minute"
+                raise Refused(429, "pin_locked", "Too many wrong PINs: try "
+                              "again in %s." % when,
+                              [("Retry-After", str(wait))])
+            iterations, salt, digest = self.pin
+            if hmac.compare_digest(hash_pin(pin, salt, iterations), digest):
+                self.wrong.pop(ip, None)
+                return
+            # Old entries of every client go: the tables stay small.
+            self.wrong = {k: v for k, v in self.wrong.items()
+                          if now - v[-1] < PIN_WINDOW}
+            self.locked = {k: v for k, v in self.locked.items() if v > now}
+            tries = [t for t in self.wrong.pop(ip, []) if now - t < PIN_WINDOW]
+            if len(tries) + 1 >= PIN_TRIES:
+                self.locked[ip] = now + PIN_LOCKOUT
+            else:
+                self.wrong[ip] = tries + [now]
+        raise Refused(403, "pin_wrong", "Wrong PIN.")
+
+    def write(self, client, pin, args, stale):
+        """Run a change for a client with the right PIN. Never retried."""
+        self.check_pin(client, pin)
+        with self.tool_slot():
+            busy = self.busy()
+            if busy:
+                raise Refused(409, "busy", BUSY[busy])
+            try:
+                return self.run(args)
+            finally:
+                for kind in stale:
+                    self.cache.pop(kind, None)
+
+
+# ------------------------------------------------------------------ HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 30  # a client that stops sending frees its thread
+    t0 = None
+
+    def version_string(self):
+        return "ricoh-sp1xx-server"
+
+    def __getattr__(self, name):
+        # Every method reaches dispatch(): an unknown one gets the API's
+        # JSON 405, not http.server's HTML 501.
+        if name.startswith("do_"):
+            return self.dispatch
+        raise AttributeError(name)
+
+    def parse_request(self):
+        self.t0 = time.monotonic()
+        return super().parse_request()
+
+    def log_message(self, format, *args):
+        pass  # reply() logs one line per request, with the time taken
+
+    def send_error(self, code, message=None, explain=None):
+        # http.server's own refusals (bad request line, huge headers) too.
+        self.reply(code, {"error": message or HTTPStatus(code).phrase,
+                          "code": "bad_request"})
+
+    def read_body(self):
+        """The request body; None when too large (left unread) or garbled."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        # Read even when refusing: closing with unread data resets the
+        # connection, and the client might lose the answer.
+        return self.rfile.read(n) if 0 <= n <= MAX_BODY else None
+
+    def dispatch(self):
+        svc = self.server.service
+        try:
+            if not svc.allowed(self.client_address[0]):
+                raise Refused(403, "forbidden_network", "This print server "
+                              "does not serve your network (allow= in its "
+                              "server.conf, server-setup.sh --allow).")
+            body = self.read_body()
+            url = urllib.parse.urlsplit(self.path)
+            name = url.path[len(API):] if url.path.startswith(API) else None
+            methods = METHODS.get(name)
+            if methods is None:
+                raise Refused(404, "not_found", "There is no %s here."
+                              % url.path[:100])
+            if self.command not in methods:
+                raise Refused(405, "bad_method", "%s takes %s." % (
+                    url.path, " or ".join(methods)),
+                    [("Allow", ", ".join(methods))])
+            if self.command == "GET":
+                fresh = urllib.parse.parse_qs(url.query).get("fresh") == ["1"]
+                self.reply(200, svc.get(name, fresh))
+            else:
+                args = write_command(name, body)
+                # Whitespace around a header value is not part of it (RFC
+                # 9110); http.server keeps what follows the value.
+                pin = (self.headers.get("X-Ricoh-PIN") or "").strip(" \t")
+                self.reply(200, svc.write(self.client_address[0], pin,
+                                          args, STALE[name]))
+        except Refused as e:
+            self.reply(e.status, {"error": e.message, "code": e.code},
+                       e.headers)
+
+    def reply(self, status, obj, headers=()):
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        self.close_connection = True
+        log("%s %s %s %d %dms" % (
+            printable(self.command or "-", 20),
+            printable(getattr(self, "path", "-"), 200),
+            client_ip(self.client_address[0]), status,
+            (time.monotonic() - self.t0) * 1000 if self.t0 else 0))
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64  # socketserver's 5 drops a burst of app requests
+
+    def __init__(self, bind, port, service):
+        self.address_family = (socket.AF_INET6 if ":" in bind
+                               else socket.AF_INET)
+        self.service = service
+        super().__init__((bind, port), Handler)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            # "::" takes IPv4 too, whatever net.ipv6.bindv6only says.
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        # Not HTTPServer's: its reverse DNS lookup can stall a start offline.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        log("%s: %s" % (client_address[0], sys.exc_info()[1]))
+
+
+def listen(bind, port, service):
+    try:
+        return Server(bind, port, service)
+    except OSError as e:
+        if bind == "::" and e.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+            log("No IPv6 here (%s): IPv4 only." % e.strerror)
+            return listen("0.0.0.0", port, service)
+        sys.exit("ricoh-sp1xx-server: %s port %d: %s"
+                 % (bind, port, e.strerror or e))
+    except OverflowError as e:  # a port outside 0-65535
+        sys.exit("ricoh-sp1xx-server: port %d: %s" % (port, e))
+
+
+def serve(args):
+    try:
+        conf = read_config(args.config)
+        port = args.port
+        if port is None:
+            port = int(conf.get("port") or PORT)
+    except (OSError, ValueError) as e:
+        sys.exit("ricoh-sp1xx-server: %s: %s" % (args.config, e))
+    tool = args.tool or shutil.which("ricoh-sp1xx") or "/usr/bin/ricoh-sp1xx"
+    service = Service(conf, tool, args.sysfs)
+    server = listen(args.bind, port, service)
+    port = server.server_address[1]
+    if args.port_file:
+        with open(args.port_file + ".tmp", "w") as fh:
+            fh.write("%d\n" % port)
+        os.replace(args.port_file + ".tmp", args.port_file)
+    log("ricoh-sp1xx-server %s: port %d, for %s; %s" % (
+        service.version, port,
+        ", ".join(["loopback"] + [str(n) for n in service.allow]
+                  + service.names),
+        "changes need the PIN" if service.writes else service.refusal[1]))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="ricoh-sp1xx-server",
+        description="Live printer status for the Android app (JSON over "
+                    "HTTP); changes need a PIN.")
+    p.add_argument("command", nargs="?", choices=("set-pin", "clear-pin"),
+                   help="set or remove the PIN, instead of serving")
+    p.add_argument("--config", default=CONFIG, metavar="PATH",
+                   help="configuration file (%(default)s)")
+    p.add_argument("--port", type=int, metavar="N",
+                   help="TCP port (default: port= of the configuration, "
+                        "else %d; 0 picks a free one)" % PORT)
+    p.add_argument("--bind", default="::", metavar="ADDR",
+                   help="address to listen on (default: all, IPv6 and IPv4)")
+    p.add_argument("--tool", metavar="PATH",
+                   help="the ricoh-sp1xx tool (default: from PATH)")
+    p.add_argument("--sysfs", default="/sys", metavar="PATH",
+                   help="where sysfs is mounted (tests use a fake tree)")
+    p.add_argument("--port-file", metavar="PATH",
+                   help="write the port listened on here")
+    args = p.parse_args()
+    if args.command == "set-pin":
+        set_pin(args.config)
+    elif args.command == "clear-pin":
+        clear_pin(args.config)
+    else:
+        serve(args)
+
+
+if __name__ == "__main__":
+    main()

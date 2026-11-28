@@ -4,7 +4,8 @@
 #                     (Debian): libcups2-dev libjbig-dev libusb-1.0-0-dev
 #     (Alpine, postmarketOS): cups-dev libusb-dev; jbigkit is not packaged,
 #                             build its source in: JBIG_DIR=.../libjbig
-# Runtime: ghostscript (cups-filters), python3-pyside6 for the utility.
+# Runtime: ghostscript (cups-filters), python3-pyside6 for the utility,
+#          python3 for the print server's live status (ricoh-sp1xx-server).
 
 PREFIX        ?= /usr
 DESTDIR       ?=
@@ -132,6 +133,7 @@ install: all
 	install -d $(DESTDIR)$(PPDDIR) $(DESTDIR)$(DATADIR)/halftones $(DESTDIR)$(BINDIR)
 	install -m 0644 ppd/out/*.ppd $(DESTDIR)$(PPDDIR)/
 	install $(INSTALL_STRIP) -m 0755 $(TOOL) $(DESTDIR)$(BINDIR)/
+	install -m 0755 server/ricoh-sp1xx-server $(DESTDIR)$(BINDIR)/
 	install -d $(DESTDIR)$(UDEVDIR)
 	install -m 0644 udev/60-ricoh-sp1xx.rules $(DESTDIR)$(UDEVDIR)/
 	install -d $(DESTDIR)$(DATADIR)/gui/ricoh_monitor
@@ -155,6 +157,7 @@ uninstall:
 	-rmdir $(DESTDIR)$(DATADIR)/gui/ricoh_monitor $(DESTDIR)$(DATADIR)/gui \
 	    $(DESTDIR)$(DATADIR)/halftones $(DESTDIR)$(DATADIR) 2>/dev/null
 	rm -f $(DESTDIR)$(BINDIR)/ricoh-sp1xx $(DESTDIR)$(BINDIR)/ricoh-monitor
+	rm -f $(DESTDIR)$(BINDIR)/ricoh-sp1xx-server
 	rm -f $(DESTDIR)$(BINDIR)/ricoh-sp1xx-import-halftones
 	rm -f $(DESTDIR)$(UDEVDIR)/60-ricoh-sp1xx.rules
 	rm -f $(DESTDIR)$(APPDIR)/ricoh-monitor.desktop

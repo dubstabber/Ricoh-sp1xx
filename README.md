@@ -17,6 +17,7 @@ utility (notes in [`re/notes/`](re/notes)).
 | `ricoh-monitor` (GUI) | Replacement for Smart Organizing Monitor (PySide6), with a Scan tab for the SU/SF flatbed |
 | Android app (`android/`) | Print and scan from a phone or tablet over USB OTG, plus status |
 | `ddst-encode` | Encodes PBM/PGM/PPM pages into a print stream (testing, printing without CUPS) |
+| `ricoh-sp1xx-server` | Live printer status and settings for the Android app, on a print server (`server-setup.sh`) |
 | `tests/hw/calibration.py` | Print-and-scan tone calibration using the printer's own scanner |
 
 ### Improvements over earlier Linux drivers
@@ -244,6 +245,24 @@ Ethernet only with `/etc/nftables.d` (postmarketOS), as a firewalld service
 of its own (`ricoh-sp1xx`, default zone) on Fedora. `--no-scan` shares the
 printers only (also after an earlier run that shared the scanner), and
 `--undo` stops sharing.
+
+It also sets up `ricoh-sp1xx-server` (port 6631/tcp, opened the same way;
+`--no-status` leaves it out), which gives the Android app the printer's
+live status, information, counters, job log and settings at any time, not
+only while the backend prints. It runs as the system user `ricoh-sp1xx`
+(allowed to open the printer by a udev rule that SANE's own rule overrides
+when installed, the user being in group `scanner` then), answers the same
+networks as saned, and reads the printer through `ricoh-sp1xx --json`, one
+command at a time and with short caches. It sends nothing to the USB device
+while a scan runs (it sees from `/sys` which interface the backend or
+`ricoh2` holds) and reads the status at most every 10 s while printing.
+Changing settings and printing the printer's test or configuration page
+need a PIN: set it with `./server-setup.sh --pin` (stored as a PBKDF2
+hash in `/etc/ricoh-sp1xx/server.conf`); without one the service is
+read-only. Five wrong PINs lock that client out for 5 minutes; a change is
+refused while the printer prints or scans, and is never repeated. The PIN
+travels as plain HTTP on the local network, like everything else here.
+`--undo` removes the service and keeps its configuration and PIN.
 
 On the clients:
 

@@ -5,16 +5,20 @@ Exercises the DDST encoder through build/ddst-encode with synthetic pages,
 validates every stream with tests/ddst_decode.py, checks the PPDs with
 cupstestppd and, when cupsfilter is available, runs the real CUPS chain.
 """
+import http.client
+import importlib.machinery
 import json
 import math
 import os
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -816,6 +820,491 @@ class FakePrinter(unittest.TestCase):
         err = r.stderr.decode()
         self.assertIn("marker-levels=35", err)
         self.assertIn("STATE: +toner-low-warning", err)
+
+
+SERVER = os.path.join(ROOT, "server", "ricoh-sp1xx-server")
+
+
+def _server_module():
+    # The program has no .py suffix: load it by path.
+    loader = importlib.machinery.SourceFileLoader("ricoh_sp1xx_server", SERVER)
+    mod = types.ModuleType(loader.name)
+    loader.exec_module(mod)
+    return mod
+
+
+@unittest.skipUnless(os.path.exists(FAKE_TOOL), "make fake first")
+class StatusServer(unittest.TestCase):
+    """server/ricoh-sp1xx-server, the Android app's live status, on the fake tool."""
+
+    PIN = "pin-4711"  # never part of a port number in the log
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.conf = os.path.join(t, "server.conf")
+        self.sysfs = os.path.join(t, "sys")
+        self.devices = os.path.join(self.sysfs, "bus", "usb", "devices")
+        os.makedirs(self.devices)
+        self.env = dict(os.environ, FAKEUSB_STATE=os.path.join(t, "state"),
+                        FAKEUSB_LOG=os.path.join(t, "log"))
+        self.env.pop("RICOH_DISABLE_WRITES", None)
+        self.proc = None
+
+    def tearDown(self):
+        self.stop()
+        self.tmp.cleanup()
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.terminate()
+            self.proc.wait()
+            self.proc = None
+
+    def start(self, conf=None, **env):
+        self.stop()
+        if conf is not None:
+            with open(self.conf, "w") as fh:
+                fh.write(conf)
+        port_file = os.path.join(self.tmp.name, "port")
+        if os.path.exists(port_file):
+            os.remove(port_file)
+        with open(os.path.join(self.tmp.name, "server.log"), "a") as err:
+            self.proc = subprocess.Popen(
+                [sys.executable, "-I", SERVER, "--tool", FAKE_TOOL,
+                 "--port", "0", "--port-file", port_file,
+                 "--bind", "127.0.0.1", "--config", self.conf,
+                 "--sysfs", self.sysfs],
+                env=dict(self.env, **env), stderr=err)
+        deadline = time.monotonic() + 10
+        while not os.path.exists(port_file):
+            self.assertIsNone(self.proc.poll(), "the server exited")
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        with open(port_file) as fh:
+            self.port = int(fh.read())
+
+    def call(self, method, path, body=None, pin=None, raw=None, port=None):
+        c = http.client.HTTPConnection("127.0.0.1", port or self.port,
+                                       timeout=30)
+        headers = {} if pin is None else {"X-Ricoh-PIN": pin}
+        if body is not None:
+            raw = json.dumps(body).encode()
+        c.request(method, path if path.startswith("/") else "/api/v1/" + path,
+                  body=raw, headers=headers)
+        r = c.getresponse()
+        self.headers = r.headers
+        obj = json.loads(r.read())
+        c.close()
+        return r.status, obj
+
+    def raw(self, data):
+        """The whole answer to bytes sent as they are. The server closes the
+        connection after logging the request."""
+        with socket.create_connection(("127.0.0.1", self.port), 30) as s:
+            s.sendall(data)
+            answer = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    return answer
+                answer += chunk
+
+    def server_log(self):
+        with open(os.path.join(self.tmp.name, "server.log")) as fh:
+            return fh.read()
+
+    def get(self, path):
+        status, obj = self.call("GET", path)
+        self.assertEqual(status, 200, obj)
+        return obj
+
+    def refused(self, want, code, method, path, body=None, **kw):
+        status, obj = self.call(method, path, body, **kw)
+        self.assertEqual((status, obj.get("code")), (want, code), obj)
+        return obj
+
+    def tool(self, *args, **env):
+        r = subprocess.run([FAKE_TOOL, "--json", *args], capture_output=True,
+                           text=True, env=dict(self.env, **env))
+        return json.loads(r.stdout)
+
+    def log(self):
+        p = self.env["FAKEUSB_LOG"]
+        if not os.path.exists(p):
+            return []
+        with open(p) as fh:
+            return fh.read().splitlines()
+
+    def writes_sent(self):
+        return [l for l in self.log() if l.startswith("CTRL 41")]
+
+    def set_pin(self, pin=PIN):
+        return subprocess.run([sys.executable, "-I", SERVER, "set-pin",
+                               "--config", self.conf], input=pin + "\n",
+                              capture_output=True, text=True)
+
+    def plug(self, printing=False, scanning=False):
+        """The fake printer in sysfs; usbfs holds an interface while busy."""
+        dev = os.path.join(self.devices, "1-1")
+        os.makedirs(dev, exist_ok=True)
+        for name, value in (("idVendor", "05ca"), ("idProduct", "0448"),
+                            ("serial", "X000T000000"), ("devnum", "5")):
+            with open(os.path.join(dev, name), "w") as fh:
+                fh.write(value + "\n")
+        for n, cls, held, driver in ((0, "ff", scanning, None),
+                                     (1, "07", printing, "usblp")):
+            iface = os.path.join(self.devices, "1-1:1.%d" % n)
+            os.makedirs(iface, exist_ok=True)
+            with open(os.path.join(iface, "bInterfaceClass"), "w") as fh:
+                fh.write(cls + "\n")
+            link = os.path.join(iface, "driver")
+            if os.path.lexists(link):
+                os.remove(link)
+            if held or driver:
+                os.symlink("../../../../bus/usb/drivers/" +
+                           ("usbfs" if held else driver), link)
+
+    def test_hello_and_http_errors(self):
+        self.assertTrue(os.access(SERVER, os.X_OK))
+        self.start()
+        self.assertEqual(self.get("hello"), {
+            "service": "ricoh-sp1xx", "api": 1, "version": "1.0.0",
+            "writes": False, "writes_note":
+                "No PIN is set on the server: run server-setup.sh --pin there."})
+        self.assertEqual(self.headers["Content-Type"], "application/json")
+        self.assertEqual(self.headers["Connection"], "close")
+        self.refused(404, "not_found", "GET", "nope")
+        self.refused(404, "not_found", "GET", "/")
+        self.refused(404, "not_found", "GET", "state/")
+        for method, path, allow in (("POST", "state", "GET"),
+                                    ("GET", "report", "POST"),
+                                    ("DELETE", "settings", "GET, POST"),
+                                    ("BREW", "hello", "GET")):
+            self.refused(405, "bad_method", method, path)
+            self.assertEqual(self.headers["Allow"], allow)
+        # Terminal escapes and backspaces stay out of the log.
+        for method in (b"GET\x1b]0;owned\x07\x1b[2J", b"GET\x9b31m",
+                       b"GET\x08\x08\x08POST"):
+            answer = self.raw(method + b" /api/v1/hello\x1b[2J HTTP/1.1\r\n\r\n")
+            self.assertTrue(answer.startswith(b"HTTP/1.1 404 "), answer)
+        text = self.server_log()
+        for line in ("GET?]0;owned??[2J /api/v1/hello?[2J 127.0.0.1 404 ",
+                     "GET?31m /api/v1/hello?[2J 127.0.0.1 404 ",
+                     "GET???POST /api/v1/hello?[2J 127.0.0.1 404 "):
+            self.assertIn("\n" + line, text)
+        self.assertEqual(self.log(), [])  # none of it reached the printer
+
+    def test_bad_port(self):
+        for args, conf in ((["--port", "70000"], ""), (["--port", "-1"], ""),
+                           ([], "port=70000\n")):
+            with open(self.conf, "w") as fh:
+                fh.write(conf)
+            r = subprocess.run(
+                [sys.executable, "-I", SERVER, "--tool", FAKE_TOOL,
+                 "--bind", "127.0.0.1", "--config", self.conf,
+                 "--sysfs", self.sysfs, *args],
+                capture_output=True, text=True, env=self.env, timeout=30)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("port must be 0-65535", r.stderr.splitlines()[-1])
+
+    def test_reads_are_the_tools_json(self):
+        self.start()
+        state = self.get("state")
+        self.assertEqual(state["status"], self.tool("status"))
+        self.assertIsNone(state["busy"])
+        self.assertIs(state["writes"], False)
+        self.assertIsInstance(state["age"], float)
+        for path, cmd in (("info", "info"), ("counters", "counters"),
+                          ("joblog", "joblog"), ("settings", "get"),
+                          ("schema", "schema")):
+            r = self.get(path)
+            want = self.tool(cmd)
+            if path == "schema":  # the server's say, not the tool's
+                self.assertIs(want["writes_enabled"], True)
+                want["writes_enabled"] = False
+            self.assertEqual(r["data"], want, path)
+            self.assertIsNone(r["busy"])
+            self.assertIsInstance(r["age"], float)
+        self.start(FAKEUSB_ABSENT="1")  # the tool's errors pass through too
+        self.assertEqual(self.get("state")["status"],
+                         self.tool("status", FAKEUSB_ABSENT="1"))
+        self.assertIn("not found", self.get("info")["data"]["error"])
+
+    def test_readings_are_cached(self):
+        self.start()
+        paths = ("state", "info", "counters", "joblog", "settings", "schema")
+        for path in paths:
+            self.get(path)
+        n = len(self.log())
+        for path in paths + ("info?fresh=1",):  # fresh: but not twice in 2 s
+            self.get(path)
+        self.assertEqual(len(self.log()), n)
+        time.sleep(2.1)
+        self.assertEqual(self.get("info?fresh=1")["age"], 0.0)
+        self.assertGreater(len(self.log()), n)
+        n = len(self.log())
+        self.get("info")
+        self.assertEqual(len(self.log()), n)
+
+    def test_busy_from_sysfs(self):
+        self.assertEqual(self.set_pin().returncode, 0)
+        self.plug()
+        self.start()
+        status = self.get("state")
+        self.assertIsNone(status["busy"])
+        self.get("info")
+        self.plug(printing=True)
+        n = len(self.log())
+        state = self.get("state")  # status read moments ago: still good
+        self.assertEqual((state["busy"], state["status"]),
+                         ("printing", status["status"]))
+        self.assertEqual(self.get("info?fresh=1")["busy"], "printing")
+        self.assertEqual(len(self.log()), n)  # printing: cache if present
+        self.assertEqual(self.get("counters")["data"]["counters"][0]["value"],
+                         1337)  # else read
+        self.assertGreater(len(self.log()), n)
+        for path, body in (("settings", {"values": {"low_humidity": 1}}),
+                           ("report", {"kind": "test"})):
+            obj = self.refused(409, "busy", "POST", path, body, pin=self.PIN)
+            self.assertIn("printing", obj["error"])
+
+        self.plug(scanning=True)
+        n = len(self.log())
+        state = self.get("state?fresh=1")
+        self.assertEqual((state["busy"], state["status"]),
+                         ("scanning", status["status"]))
+        self.assertEqual(self.get("counters?fresh=1")["data"]["counters"][0]
+                         ["value"], 1337)
+        for path in ("joblog", "settings", "schema"):  # never read
+            r = self.get(path)
+            self.assertEqual(r["busy"], "scanning")
+            self.assertIn("scanner is in use", r["data"]["error"])
+        for path, body in (("settings", {"values": {"low_humidity": 1}}),
+                           ("report", {"kind": "test"})):
+            obj = self.refused(409, "busy", "POST", path, body, pin=self.PIN)
+            self.assertIn("scanner", obj["error"])
+        self.assertEqual(len(self.log()), n)  # not one USB request
+        self.assertEqual(self.writes_sent(), [])
+
+        # Another printer's interfaces are not this one's.
+        with open(self.conf, "a") as fh:
+            fh.write("serial=X999\n")
+        self.start()
+        state = self.get("state")
+        self.assertIsNone(state["busy"])
+        self.assertIn("X999", state["status"]["error"])  # passed as --serial
+
+    def test_failed_readings_while_printing(self):
+        mod = _server_module()
+        mod.log = lambda msg: None
+        svc = mod.Service({}, FAKE_TOOL, self.sysfs)
+
+        def kept(kind, busy, age, data=None, fresh=False):
+            svc.cache[kind] = (data or {"error": "x"}, time.monotonic() - age)
+            return svc.lookup(kind, busy, fresh) is not None
+        for kind in ("status", "info"):
+            self.assertTrue(kept(kind, None, 3.5), kind)
+            self.assertFalse(kept(kind, None, 4.5), kind)  # idle: soon again
+            self.assertTrue(kept(kind, "printing", 9.5), kind)  # 10 s
+            self.assertFalse(kept(kind, "printing", 10.5), kind)
+            self.assertFalse(kept(kind, "printing", 2.5, fresh=True), kind)
+        self.assertTrue(kept("status", "printing", 9.5, {"state": "x"}))
+        self.assertFalse(kept("status", "printing", 10.5, {"state": "x"}))
+        self.assertTrue(kept("info", "printing", 7200, {"model": "x"},
+                             fresh=True))  # a good one: kept while printing
+
+    def test_writes_need_a_pin(self):
+        self.start()
+        for path, body in (("settings", {"values": {"low_humidity": 1}}),
+                           ("report", {"kind": "test"})):
+            obj = self.refused(403, "no_pin", "POST", path, body, pin=self.PIN)
+            self.assertIn("server-setup.sh --pin", obj["error"])
+        self.assertFalse([l for l in self.log() if "SET" in l or "ACTION" in l])
+
+    def test_set_pin_and_writes(self):
+        with open(self.conf, "w") as fh:
+            fh.write("# kept\nport=7000\nallow=10.0.0.0/8\npin=old\n")
+        for bad in ("123", "x" * 33, " 1234", "1234\t5", "pïn-1234"):
+            r = self.set_pin(bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+        with open(self.conf) as fh:
+            self.assertIn("pin=old", fh.read())
+        r = self.set_pin()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Set the PIN", r.stdout)
+        with open(self.conf) as fh:
+            lines = fh.read().splitlines()
+        self.assertEqual(lines[:3], ["# kept", "port=7000", "allow=10.0.0.0/8"])
+        self.assertRegex(lines[3], r"^pin=pbkdf2_sha256\$100000\$[0-9a-f]{32}"
+                                   r"\$[0-9a-f]{64}$")
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(os.stat(self.conf).st_mode & 0o777, 0o640)
+
+        self.start()
+        hello = self.get("hello")
+        self.assertEqual((hello["writes"], hello["writes_note"]), (True, ""))
+        self.assertIs(self.get("schema")["data"]["writes_enabled"], True)
+        body = {"values": {"low_humidity": True, "image_density": 2}}
+        self.refused(401, "pin_required", "POST", "settings", body)
+        self.assertIn("WWW-Authenticate", self.headers)
+        self.refused(401, "pin_required", "POST", "settings", body, pin="")
+        self.refused(403, "pin_wrong", "POST", "settings", body, pin="pin-4712")
+        self.assertEqual(self.writes_sent(), [])
+        self.assertEqual(self.get("settings")["data"]["values"]["low_humidity"], 0)
+        status, obj = self.call("POST", "settings", body, pin=self.PIN)
+        self.assertEqual((status, obj), (200, {"ok": True}))
+        self.assertIn("SET bd ok", self.log())
+        values = self.get("settings")["data"]["values"]  # the cache is gone
+        self.assertEqual((values["low_humidity"], values["image_density"]), (1, 2))
+        status, obj = self.call("POST", "settings",
+                                {"values": {"energy_saver_2_timer": 999}},
+                                pin=self.PIN)  # the tool's refusal
+        self.assertEqual(status, 200)
+        self.assertIn("out of range", obj["error"])
+        status, obj = self.call("POST", "report", {"kind": "test"},
+                                pin="\t%s \t" % self.PIN)  # not the value's
+        self.assertEqual((status, obj), (200, {"ok": True}))
+        self.assertIn("ACTION a2 0", self.log())
+        self.stop()
+        with open(os.path.join(self.tmp.name, "server.log")) as fh:
+            text = fh.read()
+        self.assertIn("POST /api/v1/settings 127.0.0.1 200", text)
+        self.assertNotIn(self.PIN, text)
+
+        clear = [sys.executable, "-I", SERVER, "clear-pin", "--config", self.conf]
+        r = subprocess.run(clear, capture_output=True, text=True)
+        self.assertIn("Removed the PIN", r.stdout)
+        with open(self.conf) as fh:
+            self.assertEqual(fh.read().splitlines(), lines[:3])
+        r = subprocess.run(clear, capture_output=True, text=True)
+        self.assertIn("No PIN", r.stdout)
+
+    def test_wrong_pins_lock_the_client_out(self):
+        self.set_pin()
+        self.start()
+        body = {"kind": "test"}
+        for _ in range(5):
+            self.refused(403, "pin_wrong", "POST", "report", body, pin="wrong")
+        self.refused(429, "pin_locked", "POST", "report", body, pin=self.PIN)
+        self.assertTrue(0 < int(self.headers["Retry-After"]) <= 300)
+        self.assertFalse([l for l in self.log() if "ACTION" in l])
+
+    def test_lockout_is_per_client_and_ends(self):
+        mod = _server_module()
+        mod.log = lambda msg: None
+        salt = b"s" * 16
+        svc = mod.Service({"pin": "pbkdf2_sha256$1000$%s$%s" % (
+            salt.hex(), mod.hash_pin("1234", salt, 1000).hex())},
+            FAKE_TOOL, self.sysfs)
+
+        def check(client, pin):
+            try:
+                svc.check_pin(client, pin)
+                return "ok"
+            except mod.Refused as e:
+                return e.code
+        for _ in range(5):
+            self.assertEqual(check("10.0.0.1", "0000"), "pin_wrong")
+        self.assertEqual(check("10.0.0.1", "1234"), "pin_locked")
+        self.assertEqual(check("::ffff:10.0.0.1", "1234"), "pin_locked")
+        self.assertEqual(check("10.0.0.2", "0000"), "pin_wrong")
+        self.assertEqual(check("10.0.0.2", "1234"), "ok")
+        svc.locked = {ip: 0 for ip in svc.locked}  # five minutes later
+        self.assertEqual(check("10.0.0.1", "0000"), "pin_wrong")
+        self.assertEqual(check("10.0.0.1", "1234"), "ok")
+
+    def test_bad_bodies(self):
+        self.set_pin()
+        self.start()
+        for raw in (b"", b"{", b"[]", b'"x"', b"\xff", b"[" * 10000):
+            self.refused(400, "bad_request", "POST", "settings", raw=raw,
+                         pin=self.PIN)
+        many = {"n%d" % i: 1 for i in range(65)}
+        for values in ({}, [], "x", many, {"Low_humidity": 1}, {"a" * 41: 1},
+                       {"low-humidity": 1}, {"x=1 y": 1}, {"": 1},
+                       {"low_humidity": 1.5}, {"low_humidity": None},
+                       {"low_humidity": [1]}, {"fax_own_name": "x" * 65},
+                       {"fax_own_name": "a\nb"}, {"fax_own_name": "\x1b[2J"}):
+            self.refused(400, "bad_request", "POST", "settings",
+                         {"values": values}, pin=self.PIN)
+        for body in ({}, {"kind": "registration"}, {"kind": ["test"]}):
+            self.refused(400, "bad_request", "POST", "report", body, pin=self.PIN)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.putrequest("POST", "/api/v1/settings")  # announces 70 KB, sends none
+        c.putheader("Content-Length", "70000")
+        c.putheader("X-Ricoh-PIN", self.PIN)
+        c.endheaders()
+        r = c.getresponse()
+        self.assertEqual((r.status, json.loads(r.read())["code"]),
+                         (400, "bad_request"))
+        c.close()
+        self.assertEqual(self.writes_sent(), [])
+        self.assertFalse([l for l in self.log() if "ACTION" in l])
+
+    def test_writes_can_be_disabled(self):
+        self.set_pin()
+        self.start(RICOH_DISABLE_WRITES="1")
+        hello = self.get("hello")
+        self.assertIs(hello["writes"], False)
+        self.assertIn("RICOH_DISABLE_WRITES", hello["writes_note"])
+        self.assertIs(self.get("state")["writes"], False)
+        self.assertIs(self.get("schema")["data"]["writes_enabled"], False)
+        self.refused(403, "writes_disabled", "POST", "settings",
+                     {"values": {"low_humidity": 1}}, pin=self.PIN)
+        self.assertEqual(self.writes_sent(), [])
+
+    def test_allow_list(self):
+        mod = _server_module()
+        mod.log = lambda msg: None
+        nets, names = mod.parse_allow("192.168.88.0/24 [fd00::]/64 10.1.2.3 "
+                                      "tablet.lan 10.0.0.0/33")
+        self.assertEqual(names, ["tablet.lan"])
+        for addr in ("192.168.88.8", "::ffff:192.168.88.8", "fd00::5",
+                     "10.1.2.3", "127.0.0.1", "127.8.9.10", "::1"):
+            self.assertTrue(mod.allowed(nets, addr), addr)
+        for addr in ("192.168.89.8", "::ffff:10.1.2.4", "fd01::5", "10.1.2.4",
+                     "::ffff:8.8.8.8", "2001:db8::1"):
+            self.assertFalse(mod.allowed(nets, addr), addr)
+        # The refusal itself, from a server whose client is not allowed.
+        svc = mod.Service({}, FAKE_TOOL, self.sysfs)
+        svc.allowed = lambda addr: False
+        server = mod.Server("127.0.0.1", 0, svc)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            obj = self.refused(403, "forbidden_network", "GET", "hello",
+                               port=server.server_address[1])
+            self.assertIn("allow=", obj["error"])
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(self.log(), [])
+
+    def test_allowed_host_names_are_looked_up_when_needed(self):
+        mod = _server_module()
+        mod.log = lambda msg: None
+        answer, lookups = [], []
+
+        def getaddrinfo(host, port):
+            lookups.append(host)
+            if not answer:
+                raise OSError("Temporary failure in name resolution")
+            return [(0, 0, 0, "", (a, 0)) for a in answer]
+        mod.socket = types.SimpleNamespace(getaddrinfo=getaddrinfo)
+        svc = mod.Service({"allow": "10.1.0.0/16 tablet.lan"}, FAKE_TOOL,
+                          self.sysfs)
+        self.assertTrue(svc.allowed("10.1.2.3"))
+        self.assertEqual(lookups, [])  # not at start: at boot it may fail
+        for _ in range(3):  # (name resolution does not work yet)
+            self.assertFalse(svc.allowed("192.168.88.8"))
+        self.assertEqual(lookups, ["tablet.lan"])  # once a minute at most
+        answer.append("192.168.88.8")
+        svc.named_at -= mod.NAME_TTL  # a minute later
+        self.assertTrue(svc.allowed("::ffff:192.168.88.8"))
+        self.assertTrue(svc.allowed("192.168.88.8"))
+        self.assertFalse(svc.allowed("192.168.88.9"))
+        self.assertEqual(lookups, ["tablet.lan"] * 2)
 
 
 @unittest.skipUnless(shutil.which("cupstestppd"), "cupstestppd not available")
