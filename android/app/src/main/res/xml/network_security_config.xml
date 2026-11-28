@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A print server is reached by the address the user types in (an IP
+     address on the local network): IPP there is plain HTTP on port 631. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

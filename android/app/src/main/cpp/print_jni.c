@@ -4,7 +4,10 @@
  * that Kotlin draws into a Bitmap, written to the printer's bulk endpoint.
  *
  * Kotlin drives a job: printBegin, printPage per page, printEnd, printFree.
- * printCancel may be called from any thread until printFree.
+ * printCancel may be called from any thread until printFree. With a "file"
+ * option the stream goes to that file instead (network printing, where the
+ * print server sends it on; no USB session is needed then), as it does
+ * with "capture" (debug builds).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -48,7 +51,7 @@ typedef struct {
   bool claimed;
   bool started;    /* job data went out (s->tracker follows the stream) */
   time_t deadline; /* for ending a cut stream */
-  FILE *capture; /* debug: write the stream to a file instead */
+  FILE *capture; /* the stream goes to this file instead (file, capture) */
   char capture_path[512];
   char error[256];
 
@@ -138,6 +141,12 @@ static int finish_write(void *ctx, const void *data, size_t length,
   return 0;
 }
 
+/* Why the output stopped taking data. */
+static const char *out_failure(const job_t *j) {
+  return j->capture != NULL ? "Cannot write the print file (is the storage full?)."
+                            : "The printer stopped accepting data.";
+}
+
 static void on_page(unsigned number, int copies, void *ctx) {
   job_t *j = ctx;
   (void)number;
@@ -164,7 +173,7 @@ static bool option(job_t *j, const char *kv) {
     j->settings.collate = !strcasecmp(value, "true");
     return true;
   }
-  if (!strcmp(key, "capture")) { /* debug builds: stream to a file */
+  if (!strcmp(key, "file") || !strcmp(key, "capture")) { /* stream to a file */
     snprintf(j->capture_path, sizeof(j->capture_path), "%s", value);
     return true;
   }
@@ -186,11 +195,11 @@ JNIEXPORT jlong JNICALL Java_sp1xx_app_Native_printBegin(
   int rc;
 
   (void)cls;
-  if (s == NULL || (j = calloc(1, sizeof(*j))) == NULL) {
+  if ((j = calloc(1, sizeof(*j))) == NULL) {
     sp1xx_throw_io(env, "Cannot start the print job.");
     return 0;
   }
-  j->s = s;
+  j->s = s; /* NULL for a job written to a file */
   render_settings_defaults(&j->settings);
   for (jsize i = 0; i < n; i++) {
     jstring js = (jstring)(*env)->GetObjectArrayElement(env, options, i);
@@ -227,6 +236,10 @@ JNIEXPORT jlong JNICALL Java_sp1xx_app_Native_printBegin(
       return 0;
     }
     rc = 0;
+  } else if (s == NULL) {
+    free(j);
+    sp1xx_throw_io(env, "The printer is not connected.");
+    return 0;
   } else {
     pthread_mutex_lock(&sp1xx_lock);
     rc = ricoh_usb_claim(&s->dev);
@@ -391,7 +404,7 @@ JNIEXPORT jboolean JNICALL Java_sp1xx_app_Native_printPage(
   if (ok && !spool_add(&j->spool, &page, &image)) {
     ok = false;
     if (!j->abort_now) /* "stop now" cut the write: not an error */
-      set_error(j, "%s", j->out.failed ? "The printer stopped accepting data."
+      set_error(j, "%s", j->out.failed ? out_failure(j)
                                        : "Cannot store the page.");
   }
   if (!ok && !j->read_failed && !j->abort_now && !j->error[0])
@@ -460,7 +473,7 @@ JNIEXPORT jint JNICALL Java_sp1xx_app_Native_printEnd(JNIEnv *env, jclass cls,
     return 1;
   if (!ok || j->out.failed) {
     if (!j->error[0] && (spool_failed || j->out.failed))
-      set_error(j, "%s", j->out.failed ? "The printer stopped accepting data."
+      set_error(j, "%s", j->out.failed ? out_failure(j)
                                        : "Cannot read the spooled pages.");
     return -1; /* a page error: Kotlin keeps its own message */
   }

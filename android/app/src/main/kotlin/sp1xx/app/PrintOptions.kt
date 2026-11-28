@@ -11,6 +11,7 @@ data class PrintOptions(
     val collate: Boolean = true,
     val duplex: String = "none",      // none, long, short
     val capture: String? = null,      // debug builds: write the stream here
+    val file: String? = null,         // network printing: write the stream here
 ) {
     fun native(): Array<String> = arrayOf(
         "copies=$copies",
@@ -19,7 +20,7 @@ data class PrintOptions(
         "RicohHalftone=$halftone",
         "RicohTonerSave=" + if (tonerSave) "True" else "False",
         "MediaType=$mediaType",
-    ) + listOfNotNull(capture?.let { "capture=$it" })
+    ) + listOfNotNull(capture?.let { "capture=$it" } ?: file?.let { "file=$it" })
 
     companion object {
         val HALFTONES = listOf(

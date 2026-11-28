@@ -1,6 +1,7 @@
 package sp1xx.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,11 +16,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -45,6 +48,7 @@ class MainActivity : Activity() {
     private var shownGeneration = -1       // connection whose details are shown
     private var shownScan = false          // a scan was running at the last render
     private var shownPrint = false         // a print job was running at the last render
+    private var shownServer = false        // the print server's details are shown
 
     // views
     private lateinit var header: TextView
@@ -56,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var paperText: TextView
     private lateinit var counterText: TextView
     private lateinit var actionButton: Button
+    private lateinit var serverButton: Button
     private lateinit var infoBox: LinearLayout
     private lateinit var countersBox: LinearLayout
     private lateinit var jobsBox: LinearLayout
@@ -123,6 +128,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         if (Session.printer == null) findPrinter() else refreshAll()
+        if (Session.printer == null) Session.refreshServer()
         main.removeCallbacks(poll)
         main.postDelayed(poll, POLL_MS)
     }
@@ -167,9 +173,11 @@ class MainActivity : Activity() {
         if (Session.printer != null || Session.connecting != null) return
         val device = usb.deviceList.values.firstOrNull(Printer::isPrinter)
         when {
+            device == null && Session.server != null -> showServer()
             device == null -> showMessage("No printer connected",
                 "Connect the printer to this device with a USB OTG cable or adapter " +
-                    "and switch it on.", "offline", null)
+                    "and switch it on, or print through a print server (Print server… below).",
+                "offline", null)
             usb.hasPermission(device) -> Session.connect(device)
             denied -> showDenied()
             pending == null -> askPermission(device)
@@ -216,10 +224,19 @@ class MainActivity : Activity() {
             p == null && shownGeneration != -1 -> { // it was connected
                 shownGeneration = -1
                 clearDetails()
-                showMessage("Printer disconnected", "Connect the printer again to see its status.",
+                if (Session.server != null) showServer()
+                else showMessage("Printer disconnected", "Connect the printer again to see its status.",
                     "offline", null)
             }
+            p == null && Session.server != null && usb.deviceList.values.none(Printer::isPrinter) ->
+                showServer()
+            p == null && shownServer -> { // the print server was removed
+                clearDetails()
+                findPrinter()
+            }
         }
+        if (p != null) shownServer = false
+        serverButton.text = Session.server?.let { "Print server: ${it.address}" } ?: "Print server…"
         shownScan = scanning
         shownPrint = Session.op?.kind == Session.Kind.PRINT
     }
@@ -267,8 +284,10 @@ class MainActivity : Activity() {
     private fun tick() {
         main.removeCallbacks(poll)
         if (!resumed) return
-        if (Session.printer == null) findPrinter()
-        else if (busy == 0 && Session.op?.kind != Session.Kind.SCAN)
+        if (Session.printer == null) {
+            findPrinter()
+            if (Session.printer == null && Session.connecting == null) Session.refreshServer()
+        } else if (busy == 0 && Session.op?.kind != Session.Kind.SCAN)
             query(arrayOf("status")) { showStatus(it[0]) }
         main.postDelayed(poll, POLL_MS)
     }
@@ -346,6 +365,102 @@ class MainActivity : Activity() {
         actionButton.visibility = if (action == null) View.GONE else View.VISIBLE
     }
 
+    /** The print server's printer, when no printer is plugged in. */
+    private fun showServer() {
+        val s = Session.server ?: return
+        val st = Session.serverStatus
+        val error = Session.serverError
+        if (!shownServer) { // what the server cannot tell
+            shownServer = true
+            paperText.text = "—"
+            counterText.text = "—"
+            countersBox.removeAllViews()
+            countersBox.addView(text("Not available through the print server.", 14f))
+            jobsBox.removeAllViews()
+            jobsBox.addView(text("Not available through the print server.", 14f))
+        }
+        header.text = "${s.modelName} (print server)"
+        infoBox.removeAllViews()
+        infoBox.addView(row("Print server", s.address))
+        infoBox.addView(row("Printer queue", s.queue))
+        (st?.model ?: s.model).takeIf { it.isNotEmpty() }?.let { infoBox.addView(row("Driver", it)) }
+        when {
+            st != null -> {
+                val (title, detail, severity) = st.describe(s)
+                showMessage(title, detail, severity, "Refresh")
+                tonerBar.progress = st.toner.coerceIn(0, 100)
+                tonerText.text = when {
+                    st.tonerText.isNotEmpty() && st.toner >= 0 -> "${st.toner} % · ${st.tonerText}"
+                    st.toner >= 0 -> "${st.toner} %"
+                    else -> "unknown (the server reads it while printing)"
+                }
+                updated.text = "Updated " + DateFormat.getTimeInstance().format(Date())
+            }
+            error != null -> showMessage("Cannot reach the print server", "$error\n(${s.address})",
+                "offline", "Retry")
+            else -> showMessage("Connecting to the print server…", s.address, "busy", null)
+        }
+    }
+
+    /** Sets up, changes or removes the print server. */
+    private fun serverDialog() {
+        val current = Session.server
+        val pad = dp(20)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(8), pad, 0)
+        }
+        box.addView(text("Print through a computer or phone that has the printer and shares " +
+            "it (server-setup.sh of the Linux driver). Enter its address, for example " +
+            "192.168.88.7. The app prepares each job as for USB, with all its settings, " +
+            "and sends it there.", 14f))
+        val edit = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
+            hint = "192.168.88.7"
+            setText(current?.address.orEmpty())
+        }
+        box.addView(edit)
+        val result = text("", 14f)
+        box.addView(result)
+        val builder = AlertDialog.Builder(this).setTitle("Print server").setView(box)
+            .setPositiveButton("Connect", null).setNegativeButton("Cancel", null)
+        if (current != null) builder.setNeutralButton("Remove", null)
+        val dialog = builder.create()
+        dialog.setOnShowListener {
+            val connect = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            connect.setOnClickListener {
+                connect.isEnabled = false
+                result.text = "Connecting…"
+                val address = edit.text.toString()
+                Thread {
+                    val found = runCatching { PrintServer.find(address) }
+                    main.post {
+                        if (destroyed || !dialog.isShowing) return@post
+                        connect.isEnabled = true
+                        found.onFailure { result.text = it.message ?: it.toString() }
+                        val list = found.getOrNull() ?: return@post
+                        if (list.size == 1) {
+                            Session.setServer(list[0])
+                            dialog.dismiss()
+                        } else {
+                            AlertDialog.Builder(this).setTitle("Which printer?")
+                                .setItems(list.map { "${it.queue} (${it.modelName})" }.toTypedArray()) { _, i ->
+                                    Session.setServer(list[i])
+                                    dialog.dismiss()
+                                }.show()
+                        }
+                    }
+                }.start()
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                Session.setServer(null)
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
     private fun clearDetails() {
         header.text = getString(R.string.app_name)
         tonerBar.progress = 0
@@ -356,15 +471,18 @@ class MainActivity : Activity() {
         countersBox.removeAllViews()
         jobsBox.removeAllViews()
         updated.text = ""
+        shownServer = false
     }
 
     private fun onAction() {
-        if (Session.printer != null) {
-            refreshAll()
-        } else {
-            pending = null
-            denied = false
-            findPrinter()
+        when {
+            Session.printer != null -> refreshAll()
+            Session.server != null && usb.deviceList.values.none(Printer::isPrinter) -> Session.refreshServer()
+            else -> {
+                pending = null
+                denied = false
+                findPrinter()
+            }
         }
     }
 
@@ -396,6 +514,12 @@ class MainActivity : Activity() {
         column.addView(card)
         actionButton = Button(this).apply { setOnClickListener { onAction() } }
         column.addView(actionButton, LinearLayout.LayoutParams(-2, -2))
+        serverButton = Button(this).apply {
+            text = "Print server…"
+            isAllCaps = false
+            setOnClickListener { serverDialog() }
+        }
+        column.addView(serverButton, LinearLayout.LayoutParams(-2, -2))
 
         printPanel = PrintPanel(this)
         column.addView(printPanel.view)

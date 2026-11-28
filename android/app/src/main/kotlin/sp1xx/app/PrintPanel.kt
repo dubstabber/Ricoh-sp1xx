@@ -225,8 +225,7 @@ class PrintPanel(private val activity: Activity) {
         if (destroyed) return
         val o = Session.op
         val printing = o?.kind == Session.Kind.PRINT
-        val connected = Session.printer != null
-        val free = connected && o == null && Session.leftover == null
+        val free = Session.canPrint()
         val p = prepared
         val ready = doc != null && !loading && p != null && p.gen == prepareGen && p.order != null
         printButton.isEnabled = free && ready
@@ -239,7 +238,20 @@ class PrintPanel(private val activity: Activity) {
         for (v in listOf(paper, quality, halftone, media, tonerSave, pagesEdit, pdfScale, pdfOrientation, pdfBold,
             photoSize, photoOrientation, photoMargin, textFont, textSize, textMargin, textHeader, reverse))
             v.isEnabled = !printing
-        if (printing) {
+        val net = o?.net
+        if (printing && net != null) {
+            progressText.text = when {
+                level == 2 -> "Stopping…"
+                level == 1 -> "Cancelling…"
+                o!!.page < 0 -> "Starting…"
+                net.phase == NetPrint.Phase.RENDER && o.page > 0 -> "Preparing page ${o.page} of ${o.pages}…"
+                net.phase == NetPrint.Phase.RENDER -> "Preparing copies and back sides…"
+                net.phase == NetPrint.Phase.SEND ->
+                    "Sending to the print server… (${net.sent / 1024} of ${net.size / 1024} KB)"
+                else -> net.remote.ifEmpty { "On the print server" }
+            }
+            main.postDelayed(ticker, 500)
+        } else if (printing) {
             val kb = (Session.printer?.progress()?.get(0) ?: 0L) / 1024
             progressText.text = when {
                 level == 2 -> "Stopping… ($kb KB sent)"

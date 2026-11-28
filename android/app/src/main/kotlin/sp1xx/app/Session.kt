@@ -26,6 +26,7 @@ object Session {
     /** USB commands, opening and closing run on this thread. */
     val usb: ExecutorService = Executors.newSingleThreadExecutor()
     private val work: ExecutorService = Executors.newSingleThreadExecutor() // print / scan
+    private val net: ExecutorService = Executors.newSingleThreadExecutor() // print server status
     private val main = Handler(Looper.getMainLooper())
     private lateinit var app: Context
     private lateinit var usbManager: UsbManager
@@ -41,9 +42,37 @@ object Session {
 
     enum class Kind { PRINT, SCAN }
 
+    /** Where a job goes: the printer on USB, or the print server. */
+    enum class Route { USB, NETWORK }
+
+    /** The print server set up in the app (null: none). */
+    var server: PrintServer? = null
+        private set
+    /** Its last status, or why it could not be read. */
+    var serverStatus: PrintServer.Status? = null
+        private set
+    var serverError: String? = null
+        private set
+    private var serverQuery = false
+
+    /** USB when the printer is plugged in, else the print server if set up. */
+    fun route(): Route? = when {
+        printer != null -> Route.USB
+        server != null -> Route.NETWORK
+        else -> null
+    }
+
+    /** A job can start now on [route] (the default route if null). */
+    fun canPrint(route: Route? = route()): Boolean = op == null && when (route) {
+        Route.USB -> printer != null && leftover == null
+        Route.NETWORK -> server != null
+        null -> false
+    }
+
     /** The running print job or scan. */
     class Op(val kind: Kind, val title: String) {
         val cancel = Printer.CancelToken()
+        @Volatile var net: NetPrint? = null // a job through the print server
         @Volatile var page = -1 // -1 not started, 0 copies/back sides, else the page
         @Volatile var pages = 0
         @Volatile var percent = 0
@@ -92,6 +121,7 @@ object Session {
         app.cacheDir.listFiles { f -> f.name.startsWith("spool-") && f.name.endsWith(".bin") }
             ?.forEach { it.delete() }
         usbManager = app.getSystemService(UsbManager::class.java)
+        server = PrintServer.load(serverPrefs())
         val detached = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 val device = if (Build.VERSION.SDK_INT >= 33)
@@ -164,10 +194,12 @@ object Session {
      */
     fun print(
         title: String, open: () -> PageSource, options: PrintOptions, docDir: File?,
-        onDone: ((Int, String) -> Unit)? = null,
+        via: Route? = null, onDone: ((Int, String) -> Unit)? = null,
     ): Boolean {
+        val route = via ?: route() ?: return false
+        if (!canPrint(route)) return false
+        if (route == Route.NETWORK) return printThroughServer(server!!, title, open, options, docDir, onDone)
         val p = printer ?: return false
-        if (op != null || leftover != null) return false
         val o = Op(Kind.PRINT, title)
         op = o
         activeDocDir = docDir
@@ -208,6 +240,78 @@ object Session {
             }
         }
         return true
+    }
+
+    private fun printThroughServer(
+        server: PrintServer, title: String, open: () -> PageSource, options: PrintOptions, docDir: File?,
+        onDone: ((Int, String) -> Unit)?,
+    ): Boolean {
+        val o = Op(Kind.PRINT, title)
+        val job = NetPrint(server)
+        o.net = job
+        op = o
+        activeDocDir = docDir
+        printMessage = ""
+        updateBusy()
+        changed()
+        work.execute {
+            val result = runCatching {
+                open().use { source ->
+                    job.run(title, source, options, app.cacheDir, o.cancel) { n, total -> o.page = n; o.pages = total }
+                }
+            }
+            main.post {
+                op = null
+                activeDocDir = null
+                updateBusy()
+                printMessage = result.fold({ r ->
+                    val n = "${r.pages} page${if (r.pages == 1L) "" else "s"}"
+                    when (r.code) {
+                        0 -> if (options.capture != null) "Captured ($n)." else
+                            if (r.message.isEmpty()) "Printed through the print server ($n)."
+                            else "Sent to the print server ($n). ${r.message}"
+                        1 -> "Cancelled." + if (r.message.isEmpty()) "" else " ${r.message}"
+                        else -> "Printing failed: ${r.message.ifEmpty { "unknown error" }}"
+                    }
+                }, { "Printing failed: ${it.message ?: it}" })
+                val r = result.getOrNull()
+                onDone?.invoke(r?.code ?: -1, r?.message ?: (result.exceptionOrNull()?.message ?: ""))
+                refreshServer()
+                changed()
+            }
+        }
+        return true
+    }
+
+    // ---------------------------------------------------- print server
+
+    private fun serverPrefs() = app.getSharedPreferences("server", Context.MODE_PRIVATE)
+
+    /** Sets up (or with null forgets) the print server. */
+    fun setServer(s: PrintServer?) {
+        if (s == null) PrintServer.clear(serverPrefs()) else s.save(serverPrefs())
+        server = s
+        serverStatus = null
+        serverError = null
+        changed()
+        refreshServer()
+    }
+
+    /** Reads the print server's status in the background; [changed] follows. */
+    fun refreshServer() {
+        val s = server ?: return
+        if (serverQuery) return
+        serverQuery = true
+        net.execute {
+            val result = runCatching { s.status() }
+            main.post {
+                serverQuery = false
+                if (server != s) return@post // changed meanwhile
+                serverStatus = result.getOrNull()
+                serverError = result.exceptionOrNull()?.let { it.message ?: it.toString() }
+                changed()
+            }
+        }
     }
 
     /** Starts a scan saved as [format]; false if busy or not connected. */
@@ -297,7 +401,9 @@ object Session {
         when (o.kind) {
             Kind.PRINT -> {
                 o.cancel.level = maxOf(o.cancel.level, if (now) 2 else 1)
-                p?.cancel(o.cancel, now)
+                val n = o.net
+                if (n != null) Thread { n.cancel(now) }.start() // may wait on the network
+                else p?.cancel(o.cancel, now)
             }
             Kind.SCAN -> if (!o.saving) {
                 o.cancel.level = 1

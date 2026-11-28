@@ -256,8 +256,9 @@ it. Ethernet on the dock is more dependable than Wi-Fi with power saving.
 
 `android/` is an Android app for printing and scanning with the printer
 plugged straight into a phone or tablet (USB OTG cable or adapter, or a
-USB-C dock), without a computer. It needs Android 10 or newer with USB host
-support. It runs the same C code as the desktop driver: the print pipeline
+USB-C dock), without a computer, or through a print server on the local
+network (see [Print server](#print-server)). It needs Android 10 or newer,
+with USB host support for the printer on USB. It runs the same C code as the desktop driver: the print pipeline
 (tone correction, halftoning, JBIG stream, copies) and the `ricoh-sp1xx`
 commands, opened through Android's USB permission system with libusb.
 
@@ -315,6 +316,17 @@ commands, opened through Android's USB permission system with libusb.
   then. (E1 stays while the tray is empty: load paper, or press Start.) Android asks once "Use SP 1xx
   Printer?". The app must have been allowed to use the printer (open it once
   after plugging the printer in). Jobs wait for a running scan or app job.
+* **Print server**: tap *Print server…* once and enter the server's
+  address (e.g. `192.168.88.7`); the app finds the shared Ricoh queue on
+  it. While no printer is plugged in, jobs go there: the app renders them
+  as for USB, with all its settings, and sends the finished printer stream
+  as a raw IPP job, then follows the job on the server (Cancel cancels it
+  there). The status card shows the server's printer: ready, printing,
+  out of paper, the flip-the-stack prompt, toner. The backend reads these
+  only while it prints, so between jobs they are those of the last job;
+  counters, settings and the job log need USB. Android's Print menu lists
+  the server too, as "Ricoh SP 112SU (print server)". Scanning needs USB
+  for now.
 * **Status**: toner, tray paper, counters, firmware, the printer's job log.
 * Jobs and scans keep running in the background (a foreground service with
   a notification while they run).

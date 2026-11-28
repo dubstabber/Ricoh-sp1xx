@@ -24,9 +24,10 @@ import sp1xx.app.pdf.PdfDecryptor
 import java.util.concurrent.Executors
 
 /**
- * Android's Print menu: the USB printer appears in every app's print
- * dialog. Jobs arrive as PDF and are printed through [Session] like jobs
- * from the app (one at a time; scans and app jobs go first).
+ * Android's Print menu: the USB printer, and the print server set up in
+ * the app, appear in every app's print dialog. Jobs arrive as PDF and are
+ * printed through [Session] like jobs from the app (one at a time; scans
+ * and app jobs go first).
  */
 class UsbPrintService : PrintService() {
     private val main = Handler(Looper.getMainLooper())
@@ -64,7 +65,11 @@ class UsbPrintService : PrintService() {
         override fun run() {
             val a = active ?: return
             val o = Session.op
-            if (a.running && o != null && o.kind == Session.Kind.PRINT) {
+            val net = o?.net
+            if (a.running && net != null && net.phase != NetPrint.Phase.RENDER) {
+                a.job.setStatus(if (net.phase == NetPrint.Phase.SEND) "Sending to the print server"
+                else net.remote.ifEmpty { "On the print server" })
+            } else if (a.running && o != null && o.kind == Session.Kind.PRINT) {
                 if (o.pages > 0 && o.page > 0) {
                     a.job.setProgress((o.page - 1).toFloat() / o.pages)
                     a.job.setStatus("Printing page ${o.page} of ${o.pages}")
@@ -207,11 +212,16 @@ class UsbPrintService : PrintService() {
             else "Waiting for the current job")
             return
         }
-        if (Session.leftover != null) { // pump() runs again once it has ended
+        val route = if (a.job.info.printerId?.localId == NET_ID) Session.Route.NETWORK else Session.Route.USB
+        if (route == Session.Route.NETWORK) {
+            if (Session.server == null) {
+                finish(a, -1, "No print server is set up in SP 1xx Printer any more.")
+                return
+            }
+        } else if (Session.leftover != null) { // pump() runs again once it has ended
             a.job.setStatus("Waiting: part of an earlier job is still on the printer. Press Stop on the printer.")
             return
-        }
-        if (Session.printer == null) {
+        } else if (Session.printer == null) {
             if (Session.connecting != null) {
                 a.job.setStatus("Connecting to the printer")
                 return
@@ -257,7 +267,7 @@ class UsbPrintService : PrintService() {
         }
         val file = a.file ?: return
         val title = a.job.document.info.name
-        val started = Session.print(title, { PdfSource(file) }, opts, null) { code, message ->
+        val started = Session.print(title, { PdfSource(file) }, opts, null, route) { code, message ->
             finish(a, code, message)
         }
         if (started) {
@@ -307,12 +317,16 @@ class UsbPrintService : PrintService() {
                 Session.listen(onChange)
                 registered = true
             }
+            Session.refreshServer()
             update()
         }
 
         override fun onStopPrinterDiscovery() = unregister()
         override fun onValidatePrinters(printerIds: MutableList<PrinterId>) = update()
-        override fun onStartPrinterStateTracking(printerId: PrinterId) = update()
+        override fun onStartPrinterStateTracking(printerId: PrinterId) {
+            if (printerId.localId == NET_ID) Session.refreshServer()
+            update()
+        }
         override fun onStopPrinterStateTracking(printerId: PrinterId) {}
         override fun onDestroy() = unregister()
 
@@ -325,24 +339,44 @@ class UsbPrintService : PrintService() {
 
         private fun update() {
             if (isDestroyed) return
+            val add = ArrayList<PrinterInfo>()
+            val remove = ArrayList<PrinterId>()
             val id = generatePrinterId(LOCAL_ID)
             val device = usb.deviceList.values.firstOrNull(Printer::isPrinter)
             if (device == null) {
-                if (printers.any { it.id == id }) removePrinters(listOf(id))
-                return
+                if (printers.any { it.id == id }) remove += id
+            } else {
+                val permitted = usb.hasPermission(device)
+                val status = when {
+                    !permitted -> PrinterInfo.STATUS_UNAVAILABLE
+                    Session.op != null || Session.leftover != null -> PrinterInfo.STATUS_BUSY
+                    else -> PrinterInfo.STATUS_IDLE
+                }
+                val info = PrinterInfo.Builder(id, "Ricoh ${modelName(device)}", status)
+                    .setDescription(if (permitted) "USB" else "No USB access: open the SP 1xx Printer app")
+                    .setCapabilities(capabilities(id))
+                if (!permitted) info.setInfoIntent(PendingIntent.getActivity(this@UsbPrintService, 0,
+                    Intent(this@UsbPrintService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+                add += info.build()
             }
-            val permitted = usb.hasPermission(device)
-            val status = when {
-                !permitted -> PrinterInfo.STATUS_UNAVAILABLE
-                Session.op != null || Session.leftover != null -> PrinterInfo.STATUS_BUSY
-                else -> PrinterInfo.STATUS_IDLE
+            val netId = generatePrinterId(NET_ID)
+            val server = Session.server
+            if (server == null) {
+                if (printers.any { it.id == netId }) remove += netId
+            } else {
+                val st = Session.serverStatus
+                val status = when {
+                    st == null && Session.serverError != null -> PrinterInfo.STATUS_UNAVAILABLE
+                    Session.op != null || st?.state == PrintServer.PROCESSING -> PrinterInfo.STATUS_BUSY
+                    else -> PrinterInfo.STATUS_IDLE
+                }
+                add += PrinterInfo.Builder(netId, "${server.modelName} (print server)", status)
+                    .setDescription("Print server ${server.address}")
+                    .setCapabilities(capabilities(netId))
+                    .build()
             }
-            val info = PrinterInfo.Builder(id, "Ricoh ${modelName(device)}", status)
-                .setDescription(if (permitted) "USB" else "No USB access: open the SP 1xx Printer app")
-                .setCapabilities(capabilities(id))
-            if (!permitted) info.setInfoIntent(PendingIntent.getActivity(this@UsbPrintService, 0,
-                Intent(this@UsbPrintService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-            addPrinters(listOf(info.build()))
+            if (remove.isNotEmpty()) removePrinters(remove)
+            if (add.isNotEmpty()) addPrinters(add)
         }
     }
 
@@ -361,6 +395,7 @@ class UsbPrintService : PrintService() {
     companion object {
         private const val TAG = "sp1xx"
         private const val LOCAL_ID = "usb-ricoh-sp1xx"
+        private const val NET_ID = "net-ricoh-sp1xx"
         private const val RES_1200 = "1200x600"
         private const val MAX_COPIES = 999 // PJL COPIES and the spooler's limit
         private const val FORCE_CANCEL_MS = 10_000L
