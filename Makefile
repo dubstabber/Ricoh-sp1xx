@@ -2,6 +2,8 @@
 #
 # Build dependencies (Fedora): cups-devel jbigkit-devel libusb1-devel
 #                     (Debian): libcups2-dev libjbig-dev libusb-1.0-0-dev
+#     (Alpine, postmarketOS): cups-dev libusb-dev; jbigkit is not packaged,
+#                             build its source in: JBIG_DIR=.../libjbig
 # Runtime: ghostscript (cups-filters), python3-pyside6 for the utility.
 
 PREFIX        ?= /usr
@@ -19,7 +21,18 @@ CUPS_CFLAGS   ?= $(shell $(CUPS_CONFIG) --cflags 2>/dev/null)
 CUPS_LIBS     ?= $(shell $(CUPS_CONFIG) --libs 2>/dev/null || echo -lcups)
 USB_CFLAGS    ?= $(shell $(PKG_CONFIG) --cflags libusb-1.0 2>/dev/null)
 USB_LIBS      ?= $(shell $(PKG_CONFIG) --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
+# jbigkit: the system library, or with JBIG_DIR=path/to/jbigkit-2.1/libjbig
+# its source compiled into the filter and encoder (see install.sh).
+JBIG_DIR      ?=
+ifeq ($(JBIG_DIR),)
+JBIG_CFLAGS   ?=
 JBIG_LIBS     ?= -ljbig
+JBIG_OBJS     :=
+else
+JBIG_CFLAGS   := -I$(JBIG_DIR)
+JBIG_LIBS     :=
+JBIG_OBJS      = $(B)/jbig/jbig.o $(B)/jbig/jbig_ar.o # B is set below
+endif
 CUPS_SERVERBIN?= $(shell $(CUPS_CONFIG) --serverbin 2>/dev/null || echo $(PREFIX)/lib/cups)
 
 PPDDIR        ?= $(PREFIX)/share/ppd/ricoh-sp1xx
@@ -45,14 +58,19 @@ $(B):
 	mkdir -p $(B)
 
 $(B)/%.o: src/%.c src/*.h | $(B)
-	$(CC) $(CPPFLAGS) $(DEFS) $(CUPS_CFLAGS) $(USB_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(DEFS) $(CUPS_CFLAGS) $(USB_CFLAGS) $(JBIG_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
+
+# Bundled jbigkit (JBIG_DIR): third-party code, built without our warnings.
+$(B)/jbig/%.o: $(JBIG_DIR)/%.c $(JBIG_DIR)/jbig.h | $(B)
+	mkdir -p $(B)/jbig
+	$(CC) $(CPPFLAGS) -ffile-prefix-map=$(abspath $(JBIG_DIR))=jbigkit $(CFLAGS) -w -c -o $@ $<
 
 CORE := $(B)/ddst.o $(B)/halftone.o $(B)/render.o $(B)/spool.o
 
-$(FILTER): $(B)/rastertoricohddst.o $(CORE)
+$(FILTER): $(B)/rastertoricohddst.o $(CORE) $(JBIG_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS) $(JBIG_LIBS) -lm
 
-$(ENCODER): $(B)/ddst-encode.o $(CORE)
+$(ENCODER): $(B)/ddst-encode.o $(CORE) $(JBIG_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(JBIG_LIBS) -lm
 
 $(BACKEND): $(B)/backend.o $(B)/pjlstream.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o

@@ -21,33 +21,71 @@ cd "$(dirname "$0")"
 # lpinfo/lpadmin live in /usr/sbin on Debian/openSUSE.
 PATH="$PATH:/usr/sbin:/sbin"; export PATH
 SUDO=""
-[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+if [ "$(id -u)" -ne 0 ]; then
+  if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; else SUDO="doas"; fi
+fi
+
+# Distributions that package jbigkit get it from the package manager; on
+# the others (Alpine, postmarketOS) its source is downloaded and built in.
+JBIG_DIR=""
+BUNDLE_JBIG=0
+if [ ! -e /usr/include/jbig.h ] && ! command -v dnf >/dev/null 2>&1 &&
+   ! command -v apt-get >/dev/null 2>&1; then
+  BUNDLE_JBIG=1
+fi
 
 missing=""
 command -v cups-config >/dev/null 2>&1 || missing="$missing cups-devel"
 pkg-config --exists libusb-1.0 2>/dev/null || missing="$missing libusb1-devel"
-[ -e /usr/include/jbig.h ] || missing="$missing jbigkit-devel"
+[ -e /usr/include/jbig.h ] || [ "$BUNDLE_JBIG" -eq 1 ] || missing="$missing jbigkit-devel"
 if [ -n "$missing" ]; then
   echo "Missing build dependencies:$missing"
   if command -v dnf >/dev/null 2>&1; then
     echo "Install with: sudo dnf install gcc make$missing"
   elif command -v apt-get >/dev/null 2>&1; then
     echo "Install with: sudo apt-get install build-essential libcups2-dev libusb-1.0-0-dev libjbig-dev"
+  elif command -v apk >/dev/null 2>&1; then
+    echo "Install with: doas apk add build-base cups-dev libusb-dev python3"
   fi
   exit 1
 fi
+if [ "$BUNDLE_JBIG" -eq 1 ]; then
+  echo "jbigkit is not installed: building it from source."
+  JBIG_DIR=$(tools/fetch-jbigkit.sh)
+fi
 
-make
-$SUDO make install
+make ${JBIG_DIR:+JBIG_DIR="$JBIG_DIR"}
+$SUDO make install ${JBIG_DIR:+JBIG_DIR="$JBIG_DIR"}
 if command -v udevadm >/dev/null 2>&1; then
   $SUDO udevadm control --reload-rules || true
   $SUDO udevadm trigger --subsystem-match=usb --attr-match=idVendor=05ca || true
 fi
-if command -v systemctl >/dev/null 2>&1; then
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   $SUDO systemctl try-restart cups.service || true
+elif command -v rc-service >/dev/null 2>&1; then
+  $SUDO rc-service --ifstarted cupsd restart || true # OpenRC (Alpine, postmarketOS)
 fi
 
 [ "$MIGRATE" -eq 1 ] || exit 0
+
+# After a restart the scheduler takes a moment to accept requests (OpenRC
+# returns at once), and lpstat would find no queues.
+i=0
+while [ $i -lt 15 ] && ! LC_ALL=C LC_MESSAGES=C LANG=C lpstat -r 2>/dev/null | grep -q 'is running'; do
+  sleep 1; i=$((i + 1))
+done
+# CUPS lets only its SystemGroup change printers; Alpine and postmarketOS
+# ("SystemGroup lpadmin") leave root out of it.
+if ! err=$($SUDO env LC_ALL=C cupsctl 2>&1 >/dev/null); then
+  case "$err" in
+    *Forbidden*)
+      echo "CUPS does not let root change printers: root is not in CUPS's"
+      echo "SystemGroup (/etc/cups/cups-files.conf). Add it, on Alpine and"
+      echo "postmarketOS with: doas adduser root lpadmin"
+      echo "then run ./install.sh again."
+      exit 1 ;;
+  esac
+fi
 
 PPDDIR=/usr/share/ppd/ricoh-sp1xx
 echo

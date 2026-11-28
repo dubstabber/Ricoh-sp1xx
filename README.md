@@ -206,6 +206,52 @@ pauses while the scanner runs.
 file; the Scan tab reads scanimage's PNM output and keeps the rows that
 arrived (the last ~0.3 mm of the glass).
 
+## Print server
+
+With the printer on an always-on Linux machine (a small board, an old
+laptop, or a PinePhone on a USB-C dock running postmarketOS), other
+computers and phones on the local network can print and scan through it:
+
+```sh
+./install.sh         # the driver, as on any machine
+./server-setup.sh    # share the printers and the scanner
+```
+
+On postmarketOS or Alpine, first run `doas apk add build-base cups-dev
+libusb-dev python3 sane-saned sane-backend-ricoh2 sane-udev sane-utils` and
+`doas adduser root lpadmin`: CUPS there lets only the `lpadmin` group change
+printers, and root is not in it. jbigkit is not packaged there, so
+`install.sh` downloads its source (checksum-verified) and builds it in.
+
+`server-setup.sh` marks the Ricoh queues as shared and lets CUPS listen on
+its local networks only (`cupsctl --share-printers`). Avahi announces the
+printers. saned serves the scanner to the detected local networks
+(`--allow 192.168.1.0/24` picks them yourself). The script also opens
+631/tcp (IPP), 5353/udp (mDNS), 6566/tcp and 10000–10100/tcp (saned) on
+Wi-Fi and Ethernet: in `/etc/nftables.d` on postmarketOS, with firewalld on
+Fedora. `--no-scan` shares the printers only and `--undo` stops sharing.
+
+On the clients:
+
+* **Linux:** desktop print dialogs find the printer by themselves
+  (driverless IPP), or add it with
+  `sudo lpadmin -p Ricoh -E -v ipp://SERVER:631/printers/QUEUE -m everywhere`.
+  Those jobs reach the server as PDF and are rendered there with the
+  server queue's defaults. The Ricoh options are not standard IPP, so set
+  them on the server: `lpadmin -p QUEUE -o RicohTonerSave=True`.
+* **Finished print streams** (from `ddst-encode`, or rendered by another
+  machine's driver): `lp -h SERVER -d QUEUE -o raw job.prn`. The server's
+  backend sends them, makes the copies and follows the job like any other.
+* **Scanning:** add the server to `/etc/sane.d/net.conf`, or use
+  `SANE_NET_HOSTS=SERVER scanimage -L`.
+
+A phone as the server has to stay awake: sxmo suspends when idle, and a
+suspended phone is off the network. Either create
+`~/.cache/sxmo/sxmo.nosuspend` or add a check for the printer to a copy of
+sxmo's `sxmo_hook_block_suspend.sh` in `~/.config/sxmo/hooks/`. Reserve the
+server's address in the router's DHCP settings so clients can keep using
+it. Ethernet on the dock is more dependable than Wi-Fi with power saving.
+
 ## Android app
 
 `android/` is an Android app for printing and scanning with the printer

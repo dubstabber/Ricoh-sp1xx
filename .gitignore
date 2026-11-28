@@ -24,3 +24,4 @@ CLAUDE.local.md
 *.cut
 *.pnm
 dist/
+/third_party/

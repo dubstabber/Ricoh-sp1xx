@@ -140,7 +140,7 @@ static bool flag(const char *v, bool *out) {
 }
 
 bool pjl_load(pjl_tracker_t *t, FILE *f) {
-  char buf[1024];
+  char buf[1024] = ""; /* fortify-headers (Alpine) warn about fgets otherwise */
   int seen = 0;
 
   memset(t, 0, sizeof(*t));
