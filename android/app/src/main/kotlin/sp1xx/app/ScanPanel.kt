@@ -82,7 +82,7 @@ class ScanPanel(private val activity: Activity) {
         if (destroyed) return
         val o = Session.op
         val scanning = o?.kind == Session.Kind.SCAN
-        scanButton.isEnabled = Session.printer != null && o == null
+        scanButton.isEnabled = Session.canScan()
         cancelButton.visibility = if (scanning && !o!!.saving) View.VISIBLE else View.GONE
         cancelButton.isEnabled = o?.cancel?.level == 0
         for (v in listOf(mode, resolution, format)) v.isEnabled = !scanning
@@ -91,6 +91,7 @@ class ScanPanel(private val activity: Activity) {
         progressText.text = when {
             scanning && o!!.saving -> "Saving…"
             scanning && o!!.cancel.level > 0 -> "Cancelling…"
+            scanning && o!!.percent == 0 -> "Starting the scanner…"
             scanning -> "Scanning… ${o!!.percent} %"
             else -> Session.scanMessage
         }

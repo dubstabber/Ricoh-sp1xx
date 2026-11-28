@@ -207,7 +207,11 @@ pauses while the scanner runs.
 `ricoh2` announces a few more lines than it sends (3508 for 3504 at
 300 dpi, 8 at 600 dpi), so `scanimage --format=png` fails with a truncated
 file; the Scan tab reads scanimage's PNM output and keeps the rows that
-arrived (the last ~0.3 mm of the glass).
+arrived (the last ~0.3 mm of the glass). Its first read is not image data
+either: `ricoh2` hands out its empty buffer first (61200 zero bytes, a black
+band of 24 lines at 300 dpi grey, 12 at 600 dpi), and the image follows it,
+so the image's last lines do not fit the announced size. The Android app
+corrects this for scans through a print server.
 
 ## Print server
 
@@ -332,8 +336,12 @@ commands, opened through Android's USB permission system with libusb.
   out of paper, the flip-the-stack prompt, toner. The backend reads these
   only while it prints, so between jobs they are those of the last job;
   counters, settings and the job log need USB. Android's Print menu lists
-  the server too, as "Ricoh SP 112SU (print server)". Scanning needs USB
-  for now.
+  the server too, as "Ricoh SP 112SU (print server)". **Scan** works there
+  too, through the server's saned (SANE's network protocol), with the same
+  modes, formats and sizes as over USB; the app drops `ricoh2`'s black
+  first chunk and fills the lines it loses with white (at most the bottom
+  2.4 mm of the glass). It refuses to start while the server is printing:
+  `ricoh2` resets the printer's USB device at the start of a scan.
 * **Status**: toner, tray paper, counters, firmware, the printer's job log.
 * Jobs and scans keep running in the background (a foreground service with
   a notification while they run).

@@ -73,6 +73,13 @@ object Session {
         null -> false
     }
 
+    /** A scan can start now (USB, or the print server's scanner). */
+    fun canScan(): Boolean = op == null && when (route()) {
+        Route.USB -> printer != null
+        Route.NETWORK -> server != null
+        null -> false
+    }
+
     /** The running print job or scan. */
     class Op(val kind: Kind, val title: String) {
         val cancel = Printer.CancelToken()
@@ -322,8 +329,10 @@ object Session {
 
     /** Starts a scan saved as [format]; false if busy or not connected. */
     fun scan(color: Boolean, dpi: Int, format: ScanSaver.Format): Boolean {
-        val p = printer ?: return false
-        if (op != null) return false
+        if (!canScan()) return false
+        val p = printer
+        val s = server.takeIf { p == null } // the print server's scanner
+        if (p == null && s == null) return false
         val o = Op(Kind.SCAN, "Scan")
         op = o
         scanMessage = ""
@@ -331,7 +340,9 @@ object Session {
         changed()
         work.execute {
             val result = runCatching {
-                val scan = p.scan(color, dpi, o.cancel) { rows, max -> o.percent = rows * 100 / max }
+                val progress = { rows: Int, max: Int -> o.percent = rows * 100 / max }
+                val scan = if (p != null) p.scan(color, dpi, o.cancel, progress)
+                else NetScan(s!!).run(color, dpi, o.cancel, progress)
                 if (scan.canceled) return@runCatching null
                 o.saving = true // no cancelling from here on
                 main.post { changed() }
