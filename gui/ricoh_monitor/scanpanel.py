@@ -103,11 +103,11 @@ def _write(img, path, tmp, ext, dpi):
         raise ScanError("Cannot save %s." % path)
 
 
-def load_and_save(pnm_path, path, ext, dpi):
+def load_and_save(pnm_path, path, ext, dpi, device=None):
     """Worker: read scanimage's output (and delete it, also when the app is
     quitting), save the image, make a preview."""
     try:
-        raw = scanner.read_pnm(pnm_path)
+        raw = scanner.read_pnm(pnm_path, device)
     finally:
         try:
             os.remove(pnm_path)
@@ -184,6 +184,7 @@ class ScanPanel(QWidget):
         self.image = None        # last scan
         self.image_dpi = None
         self.scan_dpi = None
+        self.scan_device = None  # the device of the running scan
         self.last_path = None
         self.formats = available_formats()
         self._build()
@@ -523,6 +524,7 @@ class ScanPanel(QWidget):
             self.scan_dpi = int(float(res)) if res else None
         except ValueError:
             self.scan_dpi = None
+        self.scan_device = dev
         fd, self.pnm = tempfile.mkstemp(prefix="ricoh-scan-", suffix=".pnm")
         os.close(fd)
         self.err = ""
@@ -599,14 +601,14 @@ class ScanPanel(QWidget):
             self._now_idle()
             return
         path = self.next_path()
-        pnm, ext, dpi = self.pnm, self.fmt(), self.scan_dpi
+        pnm, ext, dpi, dev = self.pnm, self.fmt(), self.scan_dpi, self.scan_device
         self.pnm = None  # the worker deletes it
         self.saving = True
         self.progress.setRange(0, 0)  # busy
         self.progress.show()
         self.say("Saving…")
         self._update_buttons()
-        _submit(lambda: load_and_save(pnm, path, ext, dpi),
+        _submit(lambda: load_and_save(pnm, path, ext, dpi, dev),
                 lambda r: self._saved(r, dpi), self._save_failed)
 
     def _remove_pnm(self):

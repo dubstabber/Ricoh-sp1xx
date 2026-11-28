@@ -206,12 +206,15 @@ pauses while the scanner runs.
 
 `ricoh2` announces a few more lines than it sends (3508 for 3504 at
 300 dpi, 8 at 600 dpi), so `scanimage --format=png` fails with a truncated
-file; the Scan tab reads scanimage's PNM output and keeps the rows that
-arrived (the last ~0.3 mm of the glass). Its first read is not image data
-either: `ricoh2` hands out its empty buffer first (61200 zero bytes, a black
-band of 24 lines at 300 dpi grey, 12 at 600 dpi), and the image follows it,
-so the image's last lines do not fit the announced size. The Android app
-corrects this for scans through a print server.
+file; the Scan tab reads scanimage's PNM output instead. The first read
+`ricoh2` hands out is not image data either: it gives out its read buffer
+before filling it (61200 bytes of leftover memory, nearly all zero: a black
+band of 24 lines at 300 dpi grey, 12 at 600 dpi), the image follows, and the
+image's last lines no longer fit the announced size. The Scan tab (also for
+`net:…:ricoh2:…` scanners through saned) and the Android app drop that band
+and fill the lines it pushed out with white, so a scan has the announced
+size (2550 × 3508 at 300 dpi) and starts at the top of the glass; the
+bottom 2.4 mm or less of the glass is lost.
 
 ## Print server
 

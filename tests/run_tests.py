@@ -930,6 +930,58 @@ class ScanHelpers(unittest.TestCase):
             with self.assertRaises(self.sc.ScanError):
                 self.sc.read_pnm(p)
 
+    def test_ricoh2_names(self):
+        for name, want in (("ricoh2:libusb:001:007", True),
+                           ("net:192.168.88.7:ricoh2:libusb:004:005", True),
+                           ("net:[fd00::1]:ricoh2:libusb:004:005", True),
+                           ("net:pine.local:ricoh2:x", True),
+                           ("ricoh:libusb:001:007", False),
+                           ("net:ricoh2:pixma:04A9", False),  # host "ricoh2"
+                           ("escl:http://x", False), ("", False), (None, False)):
+            self.assertEqual(self.sc.is_ricoh2(name), want, name)
+        self.assertEqual(self.sc.fallback_options("net:h:ricoh2:libusb:1:2"),
+                         self.sc.RICOH2_OPTIONS)
+
+    def test_ricoh2_black_band(self):
+        # ricoh2 sends its unfilled first read buffer (61200 bytes, zero but
+        # for a few stray bytes) before the image; the image's end is lost.
+        def write(path, magic, width, height, rows):
+            with open(path, "wb") as f:
+                f.write(b"%s\n# SANE data follows\n%d %d\n255\n"
+                        % (magic, width, height) + b"".join(rows))
+        dev = "ricoh2:libusb:001:005"
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "s.pnm")
+            w = 2550  # grey 300 dpi: a 24-row band, 3504 of 3508 rows sent
+            band = [bytearray(w) for _ in range(24)]
+            band[0][536:539] = b"\x21\xfa\x01"
+            image = [bytes([1 + y % 250]) * w for y in range(3480)]
+            write(p, b"P5", w, 3508, band + image)
+            magic, width, rows, bpl, data = self.sc.read_pnm(p, dev)
+            self.assertEqual((magic, width, rows, bpl, len(data)),
+                             ("P5", w, 3508, w, 3508 * w))
+            self.assertEqual(bytes(data[:w]), image[0])
+            self.assertEqual(bytes(data[3479 * w:3480 * w]), image[3479])
+            self.assertEqual(data[3480 * w:], b"\xff" * (28 * w))  # filled
+            # without the device (another backend): the rows as they came
+            _, _, rows, _, data = self.sc.read_pnm(p)
+            self.assertEqual((rows, bytes(data[:w])), (3504, bytes(band[0])))
+            _, _, rows, _, _ = self.sc.read_pnm(p, "escl:http://x")
+            self.assertEqual(rows, 3504)
+            # a ricoh2 that sends image data first (fixed): nothing dropped
+            write(p, b"P5", w, 3508, [bytes([250]) * w] * 3504)
+            _, _, rows, _, data = self.sc.read_pnm(p, dev)
+            self.assertEqual((rows, data.count(250)), (3504, 3504 * w))
+            # colour 300 dpi: an 8-row band (3 bytes a pixel), also through saned
+            band = [bytes(3 * w)] * 8
+            image = [bytes([7]) * (3 * w)] * 28
+            write(p, b"P6", w, 40, band + image)
+            magic, _, rows, bpl, data = self.sc.read_pnm(
+                p, "net:192.168.88.7:" + dev)
+            self.assertEqual((magic, rows, bpl), ("P6", 40, 3 * w))
+            self.assertEqual(data[:28 * bpl], bytes([7]) * (28 * bpl))
+            self.assertEqual(data[28 * bpl:], b"\xff" * (12 * bpl))
+
     def test_next_filename(self):
         with tempfile.TemporaryDirectory() as t:
             for n in ("scan-001.png", "scan-007.pdf", "other-020.png"):
@@ -1025,7 +1077,7 @@ class ScanTab(unittest.TestCase):
         self.qapp.processEvents()
         for k in list(self.env) + ["FAKESCAN_DELAY", "FAKESCAN_ERROR",
                                    "FAKESCAN_DEVICES", "FAKESCAN_F_DELAY",
-                                   "FAKESCAN_A_DELAY"]:
+                                   "FAKESCAN_A_DELAY", "FAKESCAN_RICOH2"]:
             os.environ.pop(k, None)
         tempfile.tempdir = None
         self.tmp.cleanup()
@@ -1071,6 +1123,21 @@ class ScanTab(unittest.TestCase):
         self.assertEqual(p.next_label.toolTip(),
                          os.path.join(self.out, "scan-002.png"))
         self.assertIn("selected printer's scanner", p.device_note.text())
+
+    def test_ricoh2_black_band(self):
+        # ricoh2's first read is not image data: the saved scan starts with
+        # the image and has the announced size, the lost lines white.
+        from PySide6.QtGui import QImage
+        os.environ["FAKESCAN_RICOH2"] = "1"
+        self.scan("Gray", "300", "png")
+        img = QImage(os.path.join(self.out, "scan-001.png"))
+        self.assertEqual((img.width(), img.height()), (2550, 3508))
+        self.assertEqual(img.pixelColor(10, 0).red(), 30)  # image row 0
+        self.assertEqual(img.pixelColor(10, 3).red(), 33)
+        self.assertEqual(img.pixelColor(10, 3479).red(), (30 + 3479) % 256)
+        self.assertEqual(img.pixelColor(10, 3480).red(), 255)  # filled
+        self.assertEqual(img.pixelColor(2549, 3507).red(), 255)
+        self.assertIn("2550 × 3508", self.panel.message.text())
 
     def test_color_pdf_then_numbering(self):
         self.scan("Gray", "300", "pdf")

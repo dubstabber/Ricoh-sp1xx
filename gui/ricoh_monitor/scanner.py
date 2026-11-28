@@ -159,7 +159,24 @@ def parse_options(text):
 
 
 def fallback_options(device):
-    return dict(RICOH2_OPTIONS) if device.startswith("ricoh2") else {}
+    return dict(RICOH2_OPTIONS) if is_ricoh2(device) else {}
+
+
+def backend_of(device):
+    """The SANE backend of a device name: "ricoh2" for ricoh2:libusb:001:007,
+    also through saned (net:HOST:ricoh2:..., net:[v6addr]:ricoh2:...)."""
+    if device.startswith("net:"):
+        rest = device[4:]
+        if rest.startswith("["):
+            end = rest.find("]:")
+            device = rest[end + 2:] if end >= 0 else ""
+        else:
+            device = rest.split(":", 1)[1] if ":" in rest else ""
+    return device.split(":", 1)[0]
+
+
+def is_ricoh2(device):
+    return backend_of(device or "") == "ricoh2"
 
 
 def device_options(device, timeout=30):
@@ -207,12 +224,44 @@ def error_message(stderr, code):
 
 # -------------------------------------------------------------- the image
 
-def read_pnm(path):
+# SANE's ricoh2 backend hands out its read buffer before it has filled it
+# (ricoh2_buffer_create starts with the buffer counted as full, in 1.4 and
+# master): the first USB read's worth of every scan, 61200 bytes in every
+# mode (24 lines at 300 dpi grey, 12 at 600), is leftover memory, nearly all
+# zero (a black band; a few stray bytes from the allocator). The image
+# follows it, so its last lines no longer fit the announced size.
+RICOH2_CHUNK = 61200
+
+
+def fix_ricoh2(rows, height, bpl, data):
+    """Drop ricoh2's black first chunk from `rows` complete rows of `data`
+    (a bytearray) and fill the lines it pushed out at the bottom with white,
+    up to the announced `height`. Returns (rows, data); unchanged unless the
+    chunk is there (at least 99 % zero bytes, so a fixed ricoh2's image is
+    kept)."""
+    if bpl <= 0 or RICOH2_CHUNK % bpl:
+        return rows, data
+    lead = RICOH2_CHUNK // bpl
+    n = lead * bpl
+    if rows <= lead or data.count(0, 0, n) < n * 99 // 100:
+        return rows, data
+    del data[:n]
+    rows -= lead
+    missing = height - rows
+    if 0 < missing <= 3 * lead:  # the chunk, and what was lost at the end
+        data.extend(b"\xff" * (missing * bpl))
+        rows = height
+    return rows, data
+
+
+def read_pnm(path, device=None):
     """Read scanimage's PNM output (P4/P5/P6, 8 bit).
 
     Returns (magic, width, rows, bytes_per_line, data). The ricoh2 backend
     announces a few more lines than it sends (e.g. 3508 for 3504), so only
-    the complete rows that arrived are returned.
+    the complete rows that arrived are returned; for a ricoh2 `device` its
+    black first chunk is dropped and the image filled up to the announced
+    size instead (fix_ricoh2).
     """
     with open(path, "rb") as f:
         head = f.read(4096)
@@ -254,6 +303,8 @@ def read_pnm(path):
         f.seek(pos)
         data = bytearray(rows * bpl)
         f.readinto(data)
+    if magic != "P4" and is_ricoh2(device):
+        rows, data = fix_ricoh2(rows, height, bpl, data)
     return magic, width, rows, bpl, data
 
 

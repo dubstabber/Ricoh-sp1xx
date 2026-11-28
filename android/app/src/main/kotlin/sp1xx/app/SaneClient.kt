@@ -486,33 +486,39 @@ class NetScan(private val server: PrintServer) {
             else "The scan failed (${SaneClient.statusText(status)}).")
         var rows = bytes / bpl
         if (device.name.startsWith("ricoh2:")) {
-            // ricoh2 starts with its read buffer marked full but never filled:
-            // the first chunk (61200 bytes in every mode) is not image data
-            // (zeros, black), the image follows it and its end does not fit
-            // the announced size. Drop that chunk.
+            // ricoh2 hands out its read buffer before it has filled it: the first
+            // chunk (61200 bytes in every mode) is leftover memory, nearly all
+            // zero (black; a few stray bytes from the allocator on some systems),
+            // the image follows it and its end does not fit the announced size.
+            // Drop the chunk and fill the lines pushed out (and the data saned
+            // drops with the end) with white: a page of the announced size, as
+            // a scan over USB. ricoh-monitor's Scan tab does the same.
             val lead = RICOH2_CHUNK / bpl
-            if (RICOH2_CHUNK % bpl == 0 && rows > lead && zero(image, lead * bpl)) {
+            if (RICOH2_CHUNK % bpl == 0 && rows > lead && mostlyZero(image, lead * bpl)) {
                 image.position(lead * bpl)
                 image.limit(rows * bpl)
                 image.compact()
                 rows -= lead
+                if (lines - rows in 1..3 * lead) {
+                    image.limit(image.capacity())
+                    image.position(rows * bpl)
+                    val white = ByteArray(bpl) { 0xff.toByte() }
+                    while (image.remaining() >= bpl) image.put(white)
+                    rows = lines
+                }
             }
         }
-        // the lines that did not come (ricoh2's chunk above, and saned drops
-        // the data that comes with the end) are white, as a page of the
-        // announced size: the same size as a scan over USB
-        image.limit(image.capacity())
-        image.position(rows * bpl)
-        val white = ByteArray(bpl) { 0xff.toByte() }
-        while (image.remaining() >= bpl) image.put(white)
+        if (rows == 0) throw IOException("The scanner sent no image.") // as over USB
         image.clear()
         progress(lines, lines)
-        return Printer.Scan(image, p.pixelsPerLine, lines, color, dpi, canceled = false)
+        return Printer.Scan(image, p.pixelsPerLine, rows, color, dpi, canceled = false)
     }
 
-    private fun zero(b: ByteBuffer, n: Int): Boolean {
-        for (i in 0 until n) if (b.get(i).toInt() != 0) return false
-        return true
+    /** At least 99 % of the first [n] bytes are zero (ricoh2's unfilled buffer). */
+    private fun mostlyZero(b: ByteBuffer, n: Int): Boolean {
+        var zeros = 0
+        for (i in 0 until n) if (b.get(i).toInt() == 0) zeros++
+        return zeros >= n / 100 * 99
     }
 
     companion object {

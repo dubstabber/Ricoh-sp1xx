@@ -3,7 +3,9 @@
 Environment: FAKESCAN_LOG (append the arguments), FAKESCAN_DELAY (seconds
 per band of rows), FAKESCAN_ERROR=busy (fail like a busy scanner),
 FAKESCAN_DEVICES=2 (a second scanner at 001:009), FAKESCAN_F_DELAY and
-FAKESCAN_A_DELAY (seconds before answering -f / -A).
+FAKESCAN_A_DELAY (seconds before answering -f / -A), FAKESCAN_RICOH2=1 (an
+A4 page at 300 dpi as ricoh2 sends it: its unfilled first read buffer, 61200
+bytes of zeros with a few stray bytes, then the image).
 """
 import os
 import signal
@@ -46,6 +48,9 @@ if os.environ.get("FAKESCAN_ERROR") == "busy":
                      % DEVICE)
     sys.exit(1)
 
+RICOH2 = os.environ.get("FAKESCAN_RICOH2") == "1"
+if RICOH2:
+    WIDTH, ROWS = 2550, 3504
 canceled = False
 
 
@@ -60,11 +65,22 @@ delay = float(os.environ.get("FAKESCAN_DELAY", "0"))
 out = sys.stdout.buffer
 out.write(b"P6\n" if color else b"P5\n")
 out.write(b"# SANE data follows\n%d %d\n255\n" % (WIDTH, ROWS + 4))
+bpp = 3 if color else 1
+band = 61200 // (WIDTH * bpp) if RICOH2 else 0  # rows of ricoh2's first read
+base = bytes((x * 3) % 256 for x in range(WIDTH))
 for y in range(ROWS):
     if canceled:
         sys.stderr.write("scanimage: sane_read: Operation was cancelled\n")
         sys.exit(1)
-    row = bytes((x * 3 + y) % 256 for x in range(WIDTH))
+    if y < band:
+        row = bytearray(WIDTH * bpp)
+        if y == 0:
+            row[536:539] = b"\x21\xfa\x01"  # allocator leftovers
+        out.write(row)
+        continue
+    # (x * 3 + image row) % 256; the image starts after ricoh2's band
+    k = (y - band) % 256
+    row = base.translate(bytes((i + k) % 256 for i in range(256)))
     out.write(bytes(b for v in row for b in (v, v, v)) if color else row)
     if y % 13 == 0:
         sys.stderr.write("Progress: %3.1f%%\r" % (100.0 * y / ROWS))
