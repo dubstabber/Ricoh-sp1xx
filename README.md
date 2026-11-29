@@ -266,12 +266,38 @@ travels as plain HTTP on the local network, like everything else here.
 
 On the clients:
 
-* **Linux:** desktop print dialogs find the printer by themselves
-  (driverless IPP), or add it with
-  `sudo lpadmin -p Ricoh -E -v ipp://SERVER:631/printers/QUEUE -m everywhere`.
-  Those jobs reach the server as PDF and are rendered there with the
-  server queue's defaults. The Ricoh options are not standard IPP, so set
-  them on the server: `lpadmin -p QUEUE -o RicohTonerSave=True`.
+* **Linux:** install the driver there too (`./install.sh`), then press
+  *Print server…* in `ricoh-monitor`, enter the server's address and
+  *Connect* (*Remove* takes the printer away again). It adds the printer
+  "Ricoh SP 112SU on SERVER (print server)" to this computer's CUPS with
+  the driver's PPD, so every application (PDF readers, Firefox, text
+  editors, …) prints to it with all the Ricoh options: this computer
+  renders the job, and the driver's `ricohnet` backend sends the finished
+  stream to the server's queue, whose backend passes it to the printer as
+  it is and follows the job; cancelling it here cancels it there. The
+  monitor shows that printer like one on USB: live status, job log,
+  information, counters and settings from `ricoh-sp1xx-server` (changes
+  and the printer's own pages ask for the server's PIN, which it can
+  remember), or the local queue's state on a server without the service.
+  Its Scan tab lists the server's scanner (it gives `scanimage` the
+  server in `SANE_NET_HOSTS`) and does not start a scan there while the
+  server prints. Without the GUI, add the printer with the PPD of the
+  server's model (`lpinfo -m | grep ricoh-sp1xx`; no `sudo` for members
+  of CUPS's admin group, `wheel` on Fedora; an IPv6 address goes in
+  brackets):
+
+  ```sh
+  sudo lpadmin -p Ricoh_SP_112SU_on_SERVER -E \
+       -v ricohnet://SERVER:631/printers/QUEUE \
+       -m lsb/usr/ricoh-sp1xx/Ricoh-SP_112SU.ppd -o printer-is-shared=false
+  ```
+
+  The other printer you will see in print dialogs, named like
+  "… @ SERVER", is the server's queue found by itself (driverless IPP).
+  Its jobs reach the server as PDF and are rendered there with the server
+  queue's defaults, without the Ricoh options (set those on the server:
+  `lpadmin -p QUEUE -o RicohTonerSave=True`); only the "(print server)"
+  printer has the driver's options.
 * **Finished print streams** (from `ddst-encode`, or rendered by another
   machine's driver): `lp -h SERVER -d QUEUE -o raw job.prn`. The server's
   backend sends them, makes the copies and follows the job like any other.

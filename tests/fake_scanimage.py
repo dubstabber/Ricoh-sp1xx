@@ -4,12 +4,14 @@ Environment: FAKESCAN_LOG (append the arguments), FAKESCAN_DELAY (seconds
 per band of rows), FAKESCAN_ERROR=busy (fail like a busy scanner),
 FAKESCAN_DEVICES=2 (a second scanner at 001:009), FAKESCAN_DEVICES=net
 (the scanner only through saned on another machine, whose libusb name has
-the printer's bus and address), FAKESCAN_F_DELAY and
+the printer's bus and address), SANE_NET_HOSTS (each host's scanner
+through saned is listed too; logged with the arguments), FAKESCAN_F_DELAY and
 FAKESCAN_A_DELAY (seconds before answering -f / -A), FAKESCAN_RICOH2=1 (an
 A4 page at 300 dpi as ricoh2 sends it: its unfilled first read buffer, 61200
 bytes of zeros with a few stray bytes, then the image).
 """
 import os
+import re
 import signal
 import sys
 import time
@@ -18,9 +20,11 @@ DEVICE = "ricoh2:libusb:001:005"
 WIDTH, ROWS = 85, 117  # 85 x 117 delivered; the header claims 4 more rows
 
 args = sys.argv[1:]
+NET_HOSTS = os.environ.get("SANE_NET_HOSTS")
 if os.environ.get("FAKESCAN_LOG"):
     with open(os.environ["FAKESCAN_LOG"], "a") as f:
-        f.write(" ".join(args) + "\n")
+        f.write(" ".join(args) + ("" if NET_HOSTS is None else
+                                  "  SANE_NET_HOSTS=" + NET_HOSTS) + "\n")
 
 if "-f" in args:
     time.sleep(float(os.environ.get("FAKESCAN_F_DELAY", "0")))
@@ -29,6 +33,8 @@ if "-f" in args:
         devices.append("ricoh2:libusb:001:009")
     elif os.environ.get("FAKESCAN_DEVICES") == "net":
         devices = ["net:192.168.88.7:" + DEVICE]
+    devices += ["net:%s:%s" % (h, DEVICE)
+                for h in re.findall(r"\[[^\]]*\]|[^:]+", NET_HOSTS or "")]
     for dev in devices:
         fmt = args[args.index("-f") + 1]
         for k, v in (("%d", dev), ("%v", "Ricoh"),

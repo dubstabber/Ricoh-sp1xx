@@ -1,6 +1,9 @@
 """Ricoh SP 1xx Monitor — Linux replacement for Smart Organizing Monitor."""
+import json
 import os
+import re
 import sys
+import time
 import traceback
 
 import shiboken6
@@ -11,17 +14,18 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QComboBox, QDialog, QDialogButtonBox,
                                QFormLayout, QFrame, QGridLayout, QGroupBox,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QMainWindow,
+                               QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QLineEdit, QListWidget, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QPushButton,
                                QSizePolicy, QSpinBox, QStyle, QSystemTrayIcon,
                                QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from . import __version__, cupsq, device, scanpanel
+from . import __version__, cupsq, device, remote, scanpanel
 
 REFRESH_MS = 5000
+SERVICE_RETRY_S = 60  # a print server without the status service: ask again
 
 SEVERITY_COLORS = {
     "ok": "#2e7d32",
@@ -29,6 +33,7 @@ SEVERITY_COLORS = {
     "info": "#1565c0",
     "warning": "#ef6c00",
     "error": "#c62828",
+    "service": "#c62828",  # a service call: the printer needs repair
     "offline": "#616161",
 }
 
@@ -229,9 +234,10 @@ def fill(t, rows):
 
 
 def _unbound(printers, queues):
-    """Connected entries that no queue names by serial."""
-    return [p for p in printers if p.get("connected") and
-            not any(q.serial and q.serial == p.get("serial") for q in queues)]
+    """Connected USB entries that no queue names by serial."""
+    return [p for p in printers if p.get("connected") and not p.get("remote")
+            and not any(q.serial and q.serial == p.get("serial")
+                        for q in queues)]
 
 
 def model_class(model):
@@ -250,7 +256,7 @@ class ConfigDialog(QDialog):
     ok_clicked = Signal()
     apply_clicked = Signal()
 
-    def __init__(self, parent, schema, values, model):
+    def __init__(self, parent, schema, values, model, read_only=None):
         super().__init__(parent)
         self.setWindowTitle("Printer Configuration")
         self.schema = schema
@@ -296,10 +302,10 @@ class ConfigDialog(QDialog):
         self.apply_button.clicked.connect(self.apply_clicked)
         self.buttons = buttons
         lay = QVBoxLayout(self)
-        if not self.writable:
-            note = QLabel("Read-only: writing to the printer is disabled "
-                          "(RICOH_DISABLE_WRITES=1). Use the printer's panel "
-                          "to change settings.")
+        if not self.writable:  # read_only: why, from a print server
+            note = QLabel(read_only or "Read-only: writing to the printer is "
+                          "disabled (RICOH_DISABLE_WRITES=1). Use the "
+                          "printer's panel to change settings.")
             note.setWordWrap(True)
             note.setStyleSheet("color: #ef6c00")
             lay.addWidget(note)
@@ -366,6 +372,392 @@ class ConfigDialog(QDialog):
 
 
 # --------------------------------------------------------------------------
+# Print servers: a local queue prints to a print server's queue (remote.py)
+
+# Device URI schemes of printers on the network: such a queue never stands
+# in for a printer on USB.
+_NETWORK = ("ricohnet", "ipp", "ipps", "http", "https", "socket", "lpd",
+            "dnssd", "implicitclass", "smb")
+
+
+def _network(q):
+    return q.uri.split(":", 1)[0].lower() in _NETWORK
+
+
+def _loose(queues):
+    """USB queues whose URI names no printer."""
+    return [q for q in queues if not q.serial and not _network(q)]
+
+
+def server_key(s):
+    """(host, port, queue) of a print server's queue (CUPS names ignore
+    case)."""
+    return s["host"].lower(), s["port"], s["queue"].lower()
+
+
+def _server_of(q):
+    """server_key of the print server queue a local queue prints to."""
+    found = remote.server_of_uri(q.uri)
+    return server_key(dict(zip(("host", "port", "queue"), found))) \
+        if found else None
+
+
+def server_queue(server, queues):
+    """The local queue that prints to `server`: the one made for it, else
+    one whose URI names it (made by hand)."""
+    mine = [q for q in queues if _server_of(q) == server_key(server)]
+    return next((q for q in mine if q.name == server.get("local")),
+                mine[0] if mine else None)
+
+
+def entry_key(p):
+    """What identifies a printer entry when the list is made again."""
+    s = p.get("remote")
+    if s:
+        return ("remote",) + server_key(s)
+    return (p.get("serial"), p.get("queue"))
+
+
+def server_label(s, servers):
+    """remote.label, with the queue there when `servers` has another queue
+    of the same print server."""
+    same = [x for x in servers if server_key(x)[:2] == server_key(s)[:2]]
+    return remote.label(s, len(same) > 1)
+
+
+def load_servers(prefs):
+    """The print servers added with Print server…: [{host, port, queue,
+    model, local}] (local: the queue made for it here)."""
+    try:
+        servers = json.loads(prefs.value("servers/list") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [s for s in servers if isinstance(s, dict) and all(
+        isinstance(s.get(k), t) and s[k] for k, t in
+        (("host", str), ("port", int), ("queue", str)))] \
+        if isinstance(servers, list) else []
+
+
+# printer-state-reasons that the ipp backend shows on the local queue from
+# the print server's queue while it sends a job
+_REASONS = {
+    "media-empty": "Out of paper",
+    "media-jam": "Paper jam",
+    "media-needed": "Load the paper the job needs",
+    "cover-open": "Cover open",
+    "toner-low": "Toner low",
+    "toner-empty": "Toner empty",
+    "marker-supply-missing": "No toner cartridge",
+    "com.ricoh-flip-stack": "Turn the printed stack over, then press Start",
+    "com.ricoh-service-call": "Service call: the printer needs repair",
+    "connecting-to-device": "Connecting to the print server",
+    "cups-waiting-for-job-completed": "Waiting for the print server to "
+                                      "finish the job",
+    "paused": "Print queue paused",
+    "offline": "Printer offline",
+    "other": "Printer error",
+}
+
+
+def _rank(r):
+    if r.endswith("-error") or r == "connecting-to-device":
+        return 3
+    return 2 if r.endswith("-warning") or r == "paused" else 1
+
+
+def _reason_text(r):
+    key = r if r in _REASONS else re.sub(r"-(error|warning|report)$", "", r)
+    return _REASONS.get(key) or \
+        key.rsplit(".", 1)[-1].replace("-", " ").capitalize()
+
+
+def queue_status(q):
+    """(severity, title, detail lines) of a local queue's CUPS state: what
+    is known of a print server's printer without its status service."""
+    reasons = [r for r in q.reasons if r in _REASONS or
+               not r.startswith("cups-")]  # CUPS's own: not for people
+    worst = max(reasons, key=_rank, default=None)
+    if worst and _rank(worst) >= 2:
+        title = _reason_text(worst)
+        sev = "error" if _rank(worst) == 3 else "warning"
+    elif not q.accepting:
+        title, sev = "Not accepting jobs", "warning"
+    elif q.state == 5:
+        title, sev = "Print queue paused", "warning"
+    elif q.state == 4:
+        title, sev = "Printing", "busy"
+    elif worst:
+        title, sev = _reason_text(worst), "info"
+    else:
+        title, sev = "Print queue ready", "info"
+    lines = []
+    for text in [q.state_message] + list(map(_reason_text, reasons)):
+        if text and text != title and text not in lines:
+            lines.append(text)
+    return sev, title, lines
+
+
+# what the print server is busy with (its status service's "busy")
+_BUSY_TITLE = {"printing": "Printing on the print server",
+               "scanning": "Scanning on the print server"}
+_BUSY_LINE = {"printing": "The print server is printing.",
+              "scanning": "The print server's scanner is in use."}
+
+
+def _data(d):
+    """The tool's JSON from a print server; its {"error": ...} raised."""
+    if "error" in d:
+        raise remote.RemoteError(d["error"] or "The print server could not "
+                                 "read the printer.")
+    return d
+
+
+class UsbSource:
+    """The printer on USB, through the ricoh-sp1xx tool."""
+
+    def __init__(self, serial):
+        self.serial = serial
+
+    def joblog(self):
+        return device.job_log(self.serial)
+
+    def info(self):
+        return device.info(self.serial)
+
+    def counters(self):
+        return device.counters(self.serial)
+
+    def config(self):
+        """(schema, settings, why it is read-only or None)."""
+        return (device.schema(self.serial), device.get_settings(self.serial),
+                None)
+
+    def set(self, values, _pin):
+        return device.set_settings(values, self.serial)
+
+    def report(self, kind, _pin):
+        return device.print_report(kind, self.serial)
+
+
+class ServerSource:
+    """A print server's printer, through its status service: the tool's
+    JSON as over USB; changes need the server's PIN."""
+
+    def __init__(self, host):
+        self.svc = remote.StatusService(host)
+
+    def joblog(self):
+        return _data(self.svc.read("joblog"))
+
+    def info(self):
+        return _data(self.svc.read("info"))
+
+    def counters(self):
+        return _data(self.svc.read("counters"))
+
+    def config(self):
+        try:  # why changes are refused there (no PIN set...)
+            note = self.svc.hello().get("writes_note") or None
+        except remote.RemoteError:
+            note = None
+        return (_data(self.svc.read("schema", fresh=True)),
+                _data(self.svc.read("settings", fresh=True)), note)
+
+    def set(self, values, pin):
+        return _data(self.svc.set(values, pin))
+
+    def report(self, kind, pin):
+        return _data(self.svc.report(kind, pin))
+
+
+class PinDialog(QDialog):
+    """Asks for the print server's PIN, which it may remember."""
+
+    def __init__(self, parent, host, problem=None):
+        super().__init__(parent)
+        self.setWindowTitle("PIN")
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        text = QLabel(" ".join(filter(None, [
+            problem, "The PIN of the print server at %s (set there with "
+            "server-setup.sh --pin)." % host])))
+        text.setWordWrap(True)
+        lay.addWidget(text)
+        self.edit = QLineEdit()
+        self.edit.setEchoMode(QLineEdit.Password)
+        self.edit.setPlaceholderText("PIN")
+        lay.addWidget(self.edit)
+        self.remember = QCheckBox("Remember on this computer")
+        self.remember.setChecked(True)
+        lay.addWidget(self.remember)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok |
+                                   QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    @classmethod
+    def ask(cls, parent, host, problem=None):
+        """(pin, remember), or None if cancelled."""
+        dlg = cls(parent, host, problem)
+        try:
+            if dlg.exec() != QDialog.Accepted or not dlg.edit.text():
+                return None
+            return dlg.edit.text(), dlg.remember.isChecked()
+        finally:
+            dlg.deleteLater()
+
+
+class ServerDialog(QDialog):
+    """Print server…: adds a print server's printer to this computer's
+    CUPS, with the driver's PPD, so every application prints to it with
+    all the driver's options; or removes it."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Print server")
+        lay = QVBoxLayout(self)
+        intro = QLabel(
+            "Print through a computer or phone that has the printer and "
+            "shares it (server-setup.sh of this driver). Enter its address, "
+            "for example 192.168.88.7. A printer for it is added to this "
+            "computer, so every application can print to it with all the "
+            "driver's options.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.list = QListWidget()
+        self.list.setMaximumHeight(self.list.fontMetrics().height() * 6)
+        self.list.currentRowChanged.connect(self._picked)
+        lay.addWidget(self.list)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Address:"))
+        self.address = QLineEdit(win.server_address())
+        self.address.setPlaceholderText("192.168.88.7")
+        row.addWidget(self.address, 1)
+        lay.addLayout(row)
+        self.result = QLabel("")
+        self.result.setWordWrap(True)
+        self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.result)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        self.connect_btn = buttons.addButton("Connect",
+                                             QDialogButtonBox.ActionRole)
+        self.remove_btn = buttons.addButton("Remove",
+                                            QDialogButtonBox.ActionRole)
+        self.connect_btn.setDefault(True)
+        self.connect_btn.clicked.connect(self.connect_server)
+        self.remove_btn.clicked.connect(self.remove_server)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.working = False
+        self._fill()
+        self.setMinimumWidth(480)
+
+    def _fill(self):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for i, s in enumerate(self.win.servers):
+            self.list.addItem(server_label(s, self.win.servers))
+            self.list.item(i).setToolTip("Printer here: %s"
+                                         % (s.get("local") or "?"))
+        self.list.setVisible(bool(self.win.servers))
+        cur = (self.win.current() or {}).get("remote")
+        keys = [server_key(s) for s in self.win.servers]
+        if cur and server_key(cur) in keys:
+            self.list.setCurrentRow(keys.index(server_key(cur)))
+        self.list.blockSignals(False)
+        self._update()
+
+    def _picked(self, row):
+        if 0 <= row < len(self.win.servers):
+            s = self.win.servers[row]
+            self.address.setText(remote.address_of(s["host"], s["port"]))
+        self._update()
+
+    def _update(self):
+        self.connect_btn.setEnabled(not self.working)
+        self.address.setEnabled(not self.working)
+        self.list.setEnabled(not self.working)
+        self.remove_btn.setEnabled(not self.working and
+                                   self.selected() is not None)
+
+    def selected(self):
+        row = self.list.currentRow()
+        return self.win.servers[row] \
+            if 0 <= row < len(self.win.servers) else None
+
+    def _alive(self):
+        return shiboken6.isValid(self) and self.isVisible()
+
+    def _say(self, text, working=False):
+        if self._alive():
+            self.working = working
+            self.result.setText(text)
+            self._update()
+
+    def connect_server(self):
+        if self.working:
+            return
+        address = self.address.text()
+        self._say("Connecting…", True)
+        submit(lambda: remote.find_queues(address), self._found, self._say)
+
+    def _found(self, found):
+        if not self._alive():
+            return  # closed meanwhile: nothing is added
+        if len(found) > 1:
+            items = ["%s (%s)" % (s["queue"], remote.model_name(s["model"]))
+                     for s in found]
+            item, ok = QInputDialog.getItem(
+                self, "Which printer?", "The print server shares these "
+                "printers:", items, 0, False)
+            if not ok or item not in items:
+                self._say("")
+                return
+            found = [found[items.index(item)]]
+        s = found[0]
+        self._say("Adding the printer for %s…" % remote.label(s), True)
+        # The local queues of other printers keep their names: one of
+        # another queue on this server would otherwise be pointed here.
+        taken = [q.name for q in self.win.queues
+                 if _server_of(q) != server_key(s)] + \
+            [x.get("local") for x in self.win.servers
+             if server_key(x) != server_key(s)]
+        # Kept even if the dialog is closed meanwhile: the queue is made.
+        submit(lambda: remote.create_queue(s, taken=taken),
+               lambda name: self._added(dict(s, local=name)), self._say)
+
+    def _added(self, s):
+        self.win.add_server(s)
+        if self._alive():
+            self.accept()
+
+    def remove_server(self):
+        s = self.selected()
+        if s is None or self.working:
+            return
+        name = s.get("local")
+        if QMessageBox.question(
+                self, "Print server", "Remove the printer %s from this "
+                "computer? Applications can then no longer print through "
+                "the print server at %s." % (name, remote.address_of(
+                    s["host"], s["port"]))) != QMessageBox.Yes:
+            return
+        self._say("Removing %s…" % name, True)
+
+        def removed(_):
+            self.win.forget_server(s)
+            if self._alive():
+                self._fill()
+                self._say("Removed the printer %s." % name)
+        if name:
+            submit(lambda: remote.remove_queue(name), removed, self._say)
+        else:
+            removed(None)
+
+
+# --------------------------------------------------------------------------
 # Main window
 
 
@@ -387,6 +779,13 @@ class MainWindow(QMainWindow):
         self.queue_sig = None     # (name, uses_new_driver) shown in Defaults
         self.quitting = False
         self.flip_shown = False   # the turn-the-stack prompt was presented
+        self.prefs = scanpanel.settings()
+        self.servers = load_servers(self.prefs)
+        self.select_next = None   # entry_key to select once rediscovered
+        self.missing = {}         # host -> (why no status service, when)
+        self.asking = {}          # host -> its running status request
+        self.server_info = {}     # host -> its printer's info, once read
+        self.reporting = False    # a List / Test print is on its way
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -399,6 +798,11 @@ class MainWindow(QMainWindow):
         self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.clicked.connect(self.discover)
         top.addWidget(self.refresh_btn)
+        server_btn = QPushButton("Print server…")
+        server_btn.setToolTip("Print and scan through a print server on "
+                              "the network")
+        server_btn.clicked.connect(self.open_servers)
+        top.addWidget(server_btn)
         root.addLayout(top)
 
         self.tabs = QTabWidget()
@@ -409,6 +813,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._info_tab(), "System Info")
         self.scan_panel = scanpanel.ScanPanel()
         self.scan_panel.busy_changed.connect(self._scan_busy)
+        self.scan_panel.server_busy = self._busy_on
         self.tabs.addTab(self.scan_panel, "Scan")
         self.tabs.currentChanged.connect(self._tab_changed)
         root.addWidget(self.tabs, 1)
@@ -502,9 +907,9 @@ class MainWindow(QMainWindow):
         self.report_kind.addItem("Configuration Page", "config")
         ll.addWidget(QLabel("List / Test:"))
         ll.addWidget(self.report_kind, 1)
-        pr = QPushButton("Print")
-        pr.clicked.connect(self.print_report)
-        ll.addWidget(pr)
+        self.report_btn = QPushButton("Print")
+        self.report_btn.clicked.connect(self.print_report)
+        ll.addWidget(self.report_btn)
         lay.addWidget(lists)
 
         conf = QGroupBox("Printer Configuration")
@@ -572,6 +977,9 @@ class MainWindow(QMainWindow):
         box = QGroupBox("System Information")
         self.info_form = QFormLayout(box)
         lay.addWidget(box)
+        box = QGroupBox("Counters")
+        self.counters_form = QFormLayout(box)
+        lay.addWidget(box)
         lay.addStretch(1)
         return w
 
@@ -611,6 +1019,8 @@ class MainWindow(QMainWindow):
         p = self.current()
         if not p:
             return None
+        if p.get("remote"):  # the local queue that prints to the server
+            return server_queue(p["remote"], self.queues)
         serial = p.get("serial")
         if p.get("queue"):  # an entry made for a specific queue
             for q in self.queues:
@@ -620,19 +1030,190 @@ class MainWindow(QMainWindow):
         for q in self.queues:
             if serial and q.serial == serial:
                 return q
-        # A queue whose URI names no printer stands in only for the single
-        # connected printer that has no queue of its own.
-        loose = [q for q in self.queues if not q.serial]
+        # A USB queue whose URI names no printer stands in only for the
+        # single connected printer that has no queue of its own.
+        loose = _loose(self.queues)
         unbound = _unbound(self.printers, self.queues)
         if len(loose) == 1 and len(unbound) == 1 and unbound[0] is p:
             return loose[0]
         return None
+
+    def source(self, p):
+        """Where entry p's readings and changes go."""
+        if p.get("remote"):
+            return ServerSource(p["remote"]["host"])
+        return UsbSource(p.get("serial"))
 
     def error(self, message):
         self.statusBar().showMessage(message, 10000)
 
     def _fresh(self, gen):
         return gen == self.gen
+
+    # ------------------------------------------------------ print servers
+
+    def open_servers(self):
+        dlg = ServerDialog(self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def server_address(self):
+        """The address to offer in Print server…: the selected one's."""
+        s = (self.current() or {}).get("remote") or \
+            (self.servers[0] if self.servers else None)
+        return remote.address_of(s["host"], s["port"]) if s else ""
+
+    def _save_servers(self):
+        self.prefs.setValue("servers/list", json.dumps(self.servers))
+
+    def add_server(self, s):
+        """A print server's printer was added here: remember and select it."""
+        s = {k: s.get(k) for k in ("host", "port", "queue", "model", "local")}
+        self.servers = [x for x in self.servers
+                        if server_key(x) != server_key(s)] + [s]
+        self._save_servers()
+        self.select_next = entry_key({"remote": s})
+        self.statusBar().showMessage(
+            "Added the printer %s: print to it from any application."
+            % s["local"], 10000)
+        self.discover()
+
+    def forget_server(self, s):
+        self.servers = [x for x in self.servers
+                        if server_key(x) != server_key(s)]
+        self._save_servers()
+        if not any(x["host"] == s["host"] for x in self.servers):
+            self._set_pin(s["host"], None)
+        self.discover()
+
+    def _servers_of(self, queues):
+        """The print servers added here, then those that other local queues
+        print to (made by hand)."""
+        servers = list(self.servers)
+        keys = {server_key(s) for s in servers}
+        for q in queues:
+            found = remote.server_of_uri(q.uri)
+            if found:
+                s = dict(zip(("host", "port", "queue"), found),
+                         model=q.make_model, local=q.name)
+                if server_key(s) not in keys:
+                    keys.add(server_key(s))
+                    servers.append(s)
+        return servers
+
+    def _server_entry(self, s):
+        info = self.server_info.get(s["host"]) or {}
+        model = remote.model_name(s.get("model"))  # none in a hand-made one
+        return {"remote": s, "connected": True, "make": "",
+                "model": info.get("model") or model,
+                "serial": info.get("serial") or ""}
+
+    def _missing(self, p):
+        """Why a print server's printer has no live status, while it is not
+        asked again (once a minute; Refresh asks at once)."""
+        m = self.missing.get(p["remote"]["host"])
+        return m[0] if m and time.monotonic() - m[1] < SERVICE_RETRY_S \
+            else None
+
+    def _busy_on(self, host):
+        """What the print server at `host` is busy with now: its status
+        service's "busy", else "printing" while a local queue sends it a
+        job. Blocks: the Scan tab asks on a worker before it scans there
+        (the last reading may be old, or there is none: only the selected
+        printer is polled)."""
+        host = host.strip("[]")
+        try:
+            busy = remote.StatusService(host).state().get("busy")
+        except remote.RemoteError:
+            busy = None  # no service there: what the local queue knows
+        if busy:
+            return busy
+        for q in self.queues:  # replaced, never changed: fine from here
+            s = _server_of(q)
+            if s and s[0] == host.lower() and q.state == 4:
+                return "printing"
+        return None
+
+    def _pins(self):
+        try:
+            pins = json.loads(self.prefs.value("servers/pins") or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return pins if isinstance(pins, dict) else {}
+
+    def _set_pin(self, host, pin):
+        """Remember (None: forget) a print server's PIN, per host."""
+        pins = self._pins()
+        if pin is None:
+            pins.pop(host, None)
+        else:
+            pins[host] = pin
+        self.prefs.setValue("servers/pins", json.dumps(pins))
+        if pin is not None:  # only this user may read it (a home folder
+            self.prefs.sync()  # may let others in; Qt keeps the mode)
+            try:
+                os.chmod(self.prefs.fileName(), 0o600)
+            except OSError:
+                pass
+
+    def _write(self, p, call, done, fail, parent):
+        """Run the change call(pin) once on a worker; for a print server's
+        printer with its PIN: the remembered one, else asked (if the server
+        takes changes at all), and asked again (the remembered one
+        forgotten) when the server finds it wrong. Nothing is sent again
+        without the user. fail(None): the user cancelled."""
+        if not p.get("remote"):
+            submit(lambda: call(None), done, fail)
+            return
+        host = p["remote"]["host"]
+
+        def send(pin, remember):
+            def work():
+                try:
+                    return call(pin), None
+                except remote.Refused as e:
+                    if e.code not in ("pin_wrong", "pin_required"):
+                        raise
+                    return None, e
+            submit(work, lambda r: answered(pin, remember, *r), fail)
+
+        def gone():  # its dialog was closed meanwhile
+            return parent is not self and not (shiboken6.isValid(parent) and
+                                               parent.isVisible())
+
+        def answered(pin, remember, result, refused):
+            if refused is None:
+                if remember:
+                    self._set_pin(host, pin)
+                done(result)
+                return
+            self._set_pin(host, None)
+            if gone():
+                fail(str(refused))
+                return
+            ask("Wrong PIN." if refused.code == "pin_wrong" else None)
+
+        def ask(problem):
+            got = PinDialog.ask(parent, host, problem)
+            if got is None:
+                fail(None)
+            else:
+                send(*got)
+
+        def checked(hello):
+            if not hello.get("writes"):  # no PIN set there, or disabled
+                fail(hello.get("writes_note") or "Changes need a PIN on the "
+                     "print server: run server-setup.sh --pin there.")
+            elif gone():
+                fail(None)
+            else:
+                ask(None)
+
+        pin = self._pins().get(host)
+        if pin:
+            send(pin, False)
+        else:  # first whether a PIN would do anything there
+            submit(remote.StatusService(host).hello, checked, fail)
 
     # --------------------------------------------------------- discovery
 
@@ -661,24 +1242,35 @@ class MainWindow(QMainWindow):
         self.queues = qs
         printers = [dict(p, connected=True) for p in found]
         serials = {p.get("serial") for p in printers}
-        loose = [q for q in qs if not q.serial]
-        bind_loose = len(loose) == 1 and len(_unbound(printers, qs)) == 1
+        # Print servers come from the settings and the queues: no network
+        # here, so they never hold up or break finding printers on USB.
+        servers = self._servers_of(qs)
+        keys = {server_key(s) for s in servers}
+        bind_loose = len(_loose(qs)) == 1 and \
+            len(_unbound(printers, qs)) == 1
+        others = []
         for q in qs:  # queues whose printer is not connected
             if q.serial and q.serial in serials:
                 continue
-            if not q.serial and bind_loose:
+            if _server_of(q) in keys:
+                continue  # shown as its print server's printer
+            if not q.serial and not _network(q) and bind_loose:
                 continue  # shown as the one unbound printer's queue
-            printers.append({"make": "", "model": q.info or q.name,
-                             "serial": q.serial, "queue": q.name,
-                             "connected": False})
+            others.append({"make": "", "model": q.info or q.name,
+                           "serial": q.serial, "queue": q.name,
+                           "connected": False})
+        printers += [self._server_entry(s) for s in servers] + others
         cur = self.current()
-        prev = (cur.get("serial"), cur.get("queue")) if cur else None
+        prev = self.select_next or (entry_key(cur) if cur else None)
+        self.select_next = None
         self.printers = printers
         self.selector.blockSignals(True)
         self.selector.clear()
         for p in printers:
             label = ("%s %s" % (p.get("make", ""), p.get("model", "?"))).strip()
-            if p.get("serial"):
+            if p.get("remote"):
+                label = server_label(p["remote"], servers)
+            elif p.get("serial"):
                 label += "  (serial %s)" % p["serial"]
             if not p.get("connected"):
                 label += " — not connected"
@@ -686,13 +1278,20 @@ class MainWindow(QMainWindow):
                                            else "#9e9e9e"), label)
         self.selector.blockSignals(False)
         idx = 0
-        if prev:  # same entry (serial and queue), else same printer
-            idx = next((i for i, p in enumerate(printers)
-                        if (p.get("serial"), p.get("queue")) == prev),
-                       next((i for i, p in enumerate(printers)
-                             if prev[0] and p.get("serial") == prev[0]), 0))
+        if prev:  # same entry, else the same printer on USB
+            keys = [entry_key(p) for p in printers]
+            idx = keys.index(prev) if prev in keys else next(
+                (i for i, p in enumerate(printers) if prev[0] and
+                 not p.get("remote") and p.get("serial") == prev[0]), 0)
         if printers:
             self.selector.setCurrentIndex(idx)
+        # Their scanners, through saned, without editing SANE's net.conf.
+        self.scan_panel.set_net_hosts(dict.fromkeys(s["host"]
+                                                    for s in servers))
+        # Refresh asks a print server's status service again at once (here,
+        # not in discover(): an answer on its way there is older).
+        self.missing.clear()
+        self.asking.clear()
         self.refresh()
 
     # ----------------------------------------------------------- refresh
@@ -765,6 +1364,7 @@ class MainWindow(QMainWindow):
         """aboutToQuit: stop polling, then end a scan or save cleanly."""
         self.quitting = True
         self.timer.stop()
+        remote.abort()  # a print server's answer is not waited for
         self.scan_panel.shutdown()
 
     def _wait_for_scan(self, title):
@@ -774,16 +1374,16 @@ class MainWindow(QMainWindow):
             return True
         return False
 
-    def _show_offline(self, title, detail=""):
+    def _show_offline(self, title, detail="", severity="offline"):
         """Clear per-printer values (title None: just clear)."""
         if title is not None:
-            self.banner.show_status("offline", title, detail)
+            self.banner.show_status(severity, title, detail)
         self.toner.show_toner(None)
         self.paper_size.setText("—")
         self.paper_type.setText("—")
         self.counter_total.setText("—")
         if self.tray and title is not None:
-            self.tray.setIcon(dot_icon(SEVERITY_COLORS["offline"], 32))
+            self.tray.setIcon(dot_icon(SEVERITY_COLORS[severity], 32))
             self.tray.setToolTip("%s: %s" % (self.selector.currentText() or
                                              "Printer", title))
 
@@ -796,7 +1396,9 @@ class MainWindow(QMainWindow):
             else:
                 self._show_offline("No printer found",
                                    "Connect the printer by USB and switch it "
-                                   "on, then press Refresh.")
+                                   "on, then press Refresh, or print "
+                                   "through a print server (Print "
+                                   "server…).")
             return
         if not p.get("connected"):
             self.last_status = None
@@ -809,6 +1411,9 @@ class MainWindow(QMainWindow):
                                    "and the USB cable is connected.")
             return
         if self.scan_panel.scanning():
+            return
+        if p.get("remote"):
+            self._refresh_server(p)
             return
         serial = p.get("serial")
         if self.busy == serial:
@@ -827,6 +1432,87 @@ class MainWindow(QMainWindow):
             return  # keep "Scanning…"; polled again when the scan ends
         self.last_status = None
         self._show_offline("Cannot read printer status", msg)
+
+    def _refresh_server(self, p):
+        """A print server's printer: its status service's reading, which it
+        caches (so asking every few seconds costs the printer nothing)."""
+        host = p["remote"]["host"]
+        note = self._missing(p)
+        if note:
+            self._show_queue_state(note)
+            return
+        if host in self.asking:
+            return  # one request at a time: a slow server holds one thread
+        token = self.asking[host] = object()
+
+        def work():
+            try:
+                return remote.StatusService(host).state()
+            except remote.RemoteError as e:
+                return e
+        submit(work, lambda r: self._server_status(host, token, r),
+               lambda m: self._server_status(host, token,
+                                             remote.RemoteError(m)))
+
+    def _server_status(self, host, token, state):
+        """The print server at `host` answered: shown while one of its
+        queues is selected (its status service has the one printer)."""
+        if self.asking.get(host) is not token:
+            return  # Refresh asked again
+        del self.asking[host]
+        p = self.current()
+        if not p or (p.get("remote") or {}).get("host") != host or \
+                self.scan_panel.scanning():
+            return  # another printer is selected now
+        if isinstance(state, remote.Unavailable):
+            # an older print server, or the service is off
+            self.missing[host] = (str(state), time.monotonic())
+            self._show_queue_state(str(state))
+            return
+        if isinstance(state, remote.Refused):  # it answered, not with this
+            self._show_queue_state(str(state))
+            return
+        if isinstance(state, remote.RemoteError):
+            self.last_status = None
+            self._show_offline("Cannot reach the print server", str(state))
+            return
+        s = p["remote"]
+        self.missing.pop(host, None)
+        busy = state.get("busy")
+        st = state.get("status")
+        lines = [_BUSY_LINE.get(busy), "Through the print server at %s"
+                 % remote.address_of(host, s["port"])]
+        if not isinstance(st, dict) or not st or "error" in st:
+            self.last_status = None
+            error = st.get("error") if isinstance(st, dict) else None
+            self._show_offline(
+                _BUSY_TITLE.get(busy, "Cannot read printer status"),
+                "\n".join(filter(None, [error] + lines)),
+                "busy" if busy in _BUSY_TITLE else "offline")
+            return
+        detail = "\n".join(filter(None, [st.get("detail")] + lines))
+        self._show_status(dict(st, detail=detail), self.gen)
+
+    def _show_queue_state(self, note):
+        """No live status from the print server: the state of the local
+        queue that prints to it, which CUPS's ipp backend fills in from the
+        server's queue while it sends a job."""
+        self.last_status = None
+        q = self.current_queue()
+        if q is None:
+            self._show_offline("No live status", note + "\nNo printer on "
+                               "this computer prints to it: add it with "
+                               "Print server….")
+            return
+        sev, title, lines = queue_status(q)
+        self._show_offline(title, "\n".join(lines + [note]), sev)
+        level = q.marker_levels[0] if q.marker_levels else -1
+        if isinstance(level, int) and level >= 0:
+            def has(what):
+                return any(r.startswith(what) for r in q.reasons)
+            self.toner.show_toner({"percent": level, "state": (
+                "empty" if has("toner-empty") else
+                "low" if has("toner-low") else "ok")})
 
     def _show_status(self, st, gen):
         if not self._fresh(gen):
@@ -920,8 +1606,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 "The printer's job log is read after the scan.", 5000)
             return
-        serial = p.get("serial")
-        submit(lambda: device.job_log(serial),
+        if p.get("remote") and self._missing(p):
+            fill(self.joblog_table, [])
+            self.error(self._missing(p))
+            return
+        submit(self.source(p).joblog,
                lambda log: self._show_joblog(log, gen), self.error)
 
     def _show_joblog(self, log, gen):
@@ -932,30 +1621,63 @@ class MainWindow(QMainWindow):
                 for e in (log or {}).get("jobs", [])]
         fill(self.joblog_table, rows)
 
+    def _info_rows(self, p, rows=()):
+        """System Info: a print server's own lines first, then `rows`."""
+        for form in (self.info_form, self.counters_form):
+            while form.rowCount():
+                form.removeRow(0)
+        s = (p or {}).get("remote")
+        if s:
+            q = self.current_queue()
+            rows = [("Print server", remote.address_of(s["host"], s["port"])),
+                    ("Queue there", s["queue"]),
+                    ("Printer here", q.name if q else
+                     "none: add it with Print server…")] + list(rows)
+        for label, value in rows:
+            v = QLabel(str(value))
+            v.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.info_form.addRow(label + ":", v)
+
     def refresh_info(self):
         p = self.current()
         gen = self.gen
-        while self.info_form.rowCount():
-            self.info_form.removeRow(0)
+        self._info_rows(p)
         if not p or not p.get("connected"):
             self.info_form.addRow(QLabel("Printer not connected."))
             return
         if self.scan_panel.scanning():
             self.info_form.addRow(QLabel("Read after the scan."))
             return
-        serial = p.get("serial")
-        submit(lambda: device.info(serial),
-               lambda info: self._show_info(info, gen), self.error)
+        if p.get("remote") and self._missing(p):
+            note = QLabel(self._missing(p))
+            note.setWordWrap(True)
+            self.info_form.addRow(note)
+            return
+        src = self.source(p)
 
-    def _show_info(self, info, gen):
+        def work():
+            info = src.info()
+            try:
+                counters = src.counters()
+            except device.DeviceError as e:
+                counters = {"error": str(e)}
+            return info, counters
+        submit(work, lambda r: self._show_info(r, gen, p), self.error)
+
+    def _show_info(self, result, gen, p):
         if not self._fresh(gen):
             return
-        while self.info_form.rowCount():
-            self.info_form.removeRow(0)
-        for label, value in (info or {}).get("fields", []):
-            v = QLabel(str(value))
-            v.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            self.info_form.addRow(label + ":", v)
+        info, counters = result
+        info = info or {}
+        if p.get("remote"):  # the printer's serial, now it is known
+            self.server_info[p["remote"]["host"]] = info
+            p["serial"] = info.get("serial") or ""
+        self._info_rows(p, info.get("fields", []))
+        for c in counters.get("counters", []):
+            self.counters_form.addRow("%s:" % c.get("label"),
+                                      QLabel(str(c.get("value"))))
+        if counters.get("error"):
+            self.counters_form.addRow(QLabel(counters["error"]))
 
     # ----------------------------------------------------------- actions
 
@@ -1006,19 +1728,31 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
 
     def print_report(self):
-        if self._wait_for_scan("Print"):
-            return
+        if self.reporting or self._wait_for_scan("Print"):
+            return  # a second click would print it twice
         p = self.current()
         if not p or not p.get("connected"):
             QMessageBox.information(self, "Print", "Connect the printer first.")
             return
+        if p.get("remote") and self._missing(p):
+            QMessageBox.warning(self, "Print", self._missing(p))
+            return
         kind = self.report_kind.currentData()
         text = self.report_kind.currentText()
-        serial = p.get("serial")
-        submit(lambda: device.print_report(kind, serial),
-               lambda r: self.statusBar().showMessage(
-                   "%s sent to the printer." % text, 8000),
-               lambda m: QMessageBox.warning(self, "Print", m))
+        src = self.source(p)
+        self.reporting = True
+        self.report_btn.setEnabled(False)
+
+        def ended(message, warn):
+            self.reporting = False
+            self.report_btn.setEnabled(True)
+            if warn and message:
+                QMessageBox.warning(self, "Print", message)
+            elif message:
+                self.statusBar().showMessage(message, 8000)
+        self._write(p, lambda pin: src.report(kind, pin),
+                    lambda r: ended("%s sent to the printer." % text, False),
+                    lambda m: ended(m, True), self)
 
     def open_config(self):
         if self._wait_for_scan("Printer Configuration"):
@@ -1028,17 +1762,16 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Printer Configuration",
                                     "Connect the printer first.")
             return
-        serial = p.get("serial")
-        model = p.get("model", "")
-
-        def work():
-            return device.schema(serial), device.get_settings(serial)
-        submit(work, lambda r: self._config_loaded(r, serial, model),
+        src = self.source(p)
+        submit(src.config, lambda r: self._config_loaded(r, p, src),
                lambda m: QMessageBox.warning(self, "Printer Configuration", m))
 
-    def _config_loaded(self, result, serial, model):
-        schema, values = result
-        dlg = ConfigDialog(self, schema, values.get("values", {}), model)
+    def _config_loaded(self, result, p, src):
+        schema, values, note = result
+        dlg = ConfigDialog(self, schema, values.get("values", {}),
+                           p.get("model", ""), note)
+        if p.get("remote"):
+            dlg.setWindowTitle("Printer Configuration (print server)")
 
         def apply(close):
             changes = dlg.changed_values()
@@ -1058,13 +1791,14 @@ class MainWindow(QMainWindow):
                     dlg.accept()
                 self.refresh_status()
 
-            def fail(m):
+            def fail(m):  # m None: the PIN was not given
                 alive = shiboken6.isValid(dlg) and dlg.isVisible()
                 if alive:
                     dlg.set_busy(False)
-                QMessageBox.warning(dlg if alive else self,
-                                    "Printer Configuration", m)
-            submit(lambda: device.set_settings(changes, serial), done, fail)
+                if m:
+                    QMessageBox.warning(dlg if alive else self,
+                                        "Printer Configuration", m)
+            self._write(p, lambda pin: src.set(changes, pin), done, fail, dlg)
         dlg.ok_clicked.connect(lambda: apply(True))
         dlg.apply_clicked.connect(lambda: apply(False))
         dlg.exec()

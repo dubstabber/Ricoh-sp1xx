@@ -50,10 +50,11 @@ DEFS := -DHALFTONE_DIR='"$(DATADIR)/halftones"' $(PATHMAP)
 
 FILTER  := $(B)/rastertoricohddst
 BACKEND := $(B)/ricohsp
+NETBACKEND := $(B)/ricohnet
 TOOL    := $(B)/ricoh-sp1xx
 ENCODER := $(B)/ddst-encode
 
-all: $(FILTER) $(BACKEND) $(TOOL) $(ENCODER) ppds
+all: $(FILTER) $(BACKEND) $(NETBACKEND) $(TOOL) $(ENCODER) ppds
 
 $(B):
 	mkdir -p $(B)
@@ -76,6 +77,13 @@ $(ENCODER): $(B)/ddst-encode.o $(CORE) $(JBIG_OBJS)
 
 $(BACKEND): $(B)/backend.o $(B)/pjlstream.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS) $(USB_LIBS)
+
+# ricohnet: a print server's queue, rendered here (it runs CUPS's ipp backend).
+$(B)/ricohnet.o: src/ricohnet.c | $(B)
+	$(CC) $(CPPFLAGS) -DCUPS_SERVERBIN='"$(CUPS_SERVERBIN)"' $(PATHMAP) $(CFLAGS) $(WARN) -c -o $@ $<
+
+$(NETBACKEND): $(B)/ricohnet.o
+	$(CC) $(LDFLAGS) -o $@ $^
 
 $(TOOL): $(B)/tool.o $(B)/ricohusb.o $(B)/proto.o $(B)/status.o $(B)/settings.o $(B)/json.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(USB_LIBS)
@@ -130,6 +138,7 @@ install: all
 	install -d $(DESTDIR)$(CUPS_SERVERBIN)/filter $(DESTDIR)$(CUPS_SERVERBIN)/backend
 	install $(INSTALL_STRIP) -m 0755 $(FILTER) $(DESTDIR)$(CUPS_SERVERBIN)/filter/
 	install $(INSTALL_STRIP) -m 0700 $(BACKEND) $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohsp
+	install $(INSTALL_STRIP) -m 0700 $(NETBACKEND) $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohnet
 	install -d $(DESTDIR)$(PPDDIR) $(DESTDIR)$(DATADIR)/halftones $(DESTDIR)$(BINDIR)
 	install -m 0644 ppd/out/*.ppd $(DESTDIR)$(PPDDIR)/
 	install $(INSTALL_STRIP) -m 0755 $(TOOL) $(DESTDIR)$(BINDIR)/
@@ -149,6 +158,7 @@ install: all
 uninstall:
 	rm -f $(DESTDIR)$(CUPS_SERVERBIN)/filter/rastertoricohddst
 	rm -f $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohsp
+	rm -f $(DESTDIR)$(CUPS_SERVERBIN)/backend/ricohnet
 	rm -f $(DESTDIR)$(PPDDIR)/Ricoh-SP_*.ppd
 	-rmdir $(DESTDIR)$(PPDDIR) 2>/dev/null
 	rm -f $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/*.py

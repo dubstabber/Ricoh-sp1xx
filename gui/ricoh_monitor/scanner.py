@@ -29,14 +29,39 @@ def scanimage_path():
     return os.environ.get("RICOH_SCANIMAGE") or shutil.which("scanimage")
 
 
-def _run(args, timeout):
+def _net_hosts(value):
+    """The hosts of a SANE_NET_HOSTS value (colon-separated, IPv6 ones in
+    brackets)."""
+    return re.findall(r"\[[^\]]*\]|[^:]+", value or "")
+
+
+def sane_env(hosts, environ=None):
+    """The environment for scanimage with SANE's net backend also asking
+    `hosts` (print servers), so their scanners are listed without editing
+    /etc/sane.d/net.conf; None when there is nothing to add."""
+    environ = os.environ if environ is None else environ
+    have = _net_hosts(environ.get("SANE_NET_HOSTS"))
+    known = {h.strip("[]").lower() for h in have}
+    add = []
+    for h in hosts:
+        key = h.strip("[]").lower()
+        if key not in known:
+            known.add(key)
+            add.append("[%s]" % key if ":" in key else h)
+    if not add:
+        return None
+    return dict(environ, SANE_NET_HOSTS=":".join(have + add))
+
+
+def _run(args, timeout, env=None):
     exe = scanimage_path()
     if not exe:
         raise ScanError("scanimage was not found. Install SANE (the "
                         "sane-backends package) to scan.")
     try:
         return subprocess.run([exe] + args, capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=timeout)
+                              stdin=subprocess.DEVNULL, timeout=timeout,
+                              env=env)
     except OSError as e:
         raise ScanError("Cannot run scanimage: %s" % e)
     except subprocess.TimeoutExpired:
@@ -77,8 +102,8 @@ def parse_device_list(text):
     return found
 
 
-def list_scanners(timeout=60):
-    r = _run(["-f", "%d\t%v\t%m\t%t%n"], timeout)
+def list_scanners(timeout=60, env=None):
+    r = _run(["-f", "%d\t%v\t%m\t%t%n"], timeout, env)
     found = parse_device_list(r.stdout)
     if r.returncode != 0 and not found:
         raise ScanError(error_message(r.stderr, r.returncode))
@@ -91,8 +116,22 @@ def label(s):
     return "%s on %s" % (text, s["host"]) if s.get("host") else text
 
 
+def same_host(a, b):
+    """Host names as SANE writes them ([fd00::1]) and as typed."""
+    return bool(a and b) and a.strip("[]").lower() == b.strip("[]").lower()
+
+
 def match_printer(scanners, printer):
-    """Index of the scanner on the printer's USB device, or None."""
+    """Index of the printer's scanner, or None: the one on its USB device;
+    for a print server's printer, the (Ricoh) one through that server's
+    saned."""
+    server = (printer or {}).get("remote")
+    if server:
+        there = [i for i, s in enumerate(scanners)
+                 if same_host(s.get("host"), server["host"])]
+        ricoh = [i for i in there if is_ricoh2(scanners[i]["name"]) or
+                 "ricoh" in scanners[i]["vendor"].lower()]
+        return (ricoh + there + [None])[0]
     if not printer or printer.get("bus") is None:
         return None
     for i, s in enumerate(scanners):
@@ -195,8 +234,8 @@ def is_ricoh2(device):
     return backend_of(device or "") == "ricoh2"
 
 
-def device_options(device, timeout=30):
-    r = _run(["-d", device, "-A"], timeout)
+def device_options(device, timeout=30, env=None):
+    r = _run(["-d", device, "-A"], timeout, env)
     if r.returncode != 0:
         raise ScanError(error_message(r.stderr, r.returncode))
     return parse_options(r.stdout)

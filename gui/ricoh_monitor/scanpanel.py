@@ -4,9 +4,9 @@ import tempfile
 
 import shiboken6
 
-from PySide6.QtCore import (QMarginsF, QProcess, QRectF, QSettings, QSizeF,
-                            QStandardPaths, Qt, QThreadPool, QTimer, QUrl,
-                            Signal)
+from PySide6.QtCore import (QMarginsF, QProcess, QProcessEnvironment, QRectF,
+                            QSettings, QSizeF, QStandardPaths, Qt,
+                            QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QDesktopServices, QImage, QImageWriter, QPageLayout,
                            QPageSize, QPainter, QPdfWriter, QPixmap)
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout,
@@ -24,6 +24,13 @@ _KILL_AFTER_MS = 15000  # after asking scanimage to cancel
 def _submit(fn, done, fail):
     from .app import submit  # the app's thread pool helper
     submit(fn, done, fail)
+
+
+def settings():
+    """The app's settings (tests name an INI file in RICOH_MONITOR_CONFIG)."""
+    conf = os.environ.get("RICOH_MONITOR_CONFIG")
+    return (QSettings(conf, QSettings.IniFormat) if conf else
+            QSettings("ricoh-sp1xx", "ricoh-monitor"))
 
 
 def available_formats():
@@ -164,10 +171,13 @@ class ScanPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        conf = os.environ.get("RICOH_MONITOR_CONFIG")  # tests
-        self.prefs = (QSettings(conf, QSettings.IniFormat) if conf else
-                      QSettings("ricoh-sp1xx", "ricoh-monitor"))
+        self.prefs = settings()
         self.scanners = None     # None: not looked for yet
+        self.stale = False       # look again: the print servers changed
+        self.net_hosts = []      # print servers: SANE's net backend asks them
+        self.server_busy = None  # the window's: host -> "printing" or None
+        #                          (blocks: asked on a worker)
+        self.checking = False    # asking a print server before a scan there
         self.options = {}
         self.proc = None         # the running scanimage
         self.pnm = None          # its output file
@@ -176,8 +186,8 @@ class ScanPanel(QWidget):
         self.saving = False
         self.searching = False
         self.printer = None      # the printer selected in the window
-        self.searched_for = None  # its USB address when we last searched
-        self.matched_for = None   # its USB address when we last chose for it
+        self.searched_for = None  # its _key() when we last searched
+        self.matched_for = None   # its _key() when we last chose for it
         self.quitting = False
         self.opt_gen = 0
         self.dev_ready = False   # options of the selected device are known
@@ -290,7 +300,7 @@ class ScanPanel(QWidget):
 
     def _update_buttons(self):
         scanning = self.proc is not None
-        idle = not scanning and not self.saving
+        idle = self.idle()
         self.scan_btn.setText("Cancel" if scanning else "Scan")
         self.scan_btn.setEnabled(scanning or (idle and self.dev_ready and
                                               not self.searching))
@@ -338,10 +348,25 @@ class ScanPanel(QWidget):
     def activate(self):
         """The tab was shown: look for scanners the first time."""
         self._names_changed()
-        if self.scanners is None and not self.searching:
+        if (self.scanners is None or self.stale) and not self.searching:
             self.find_scanners()
         else:
             self.set_printer(self.printer)
+
+    def set_net_hosts(self, hosts):
+        """The print servers' hosts: scanimage gets them in SANE_NET_HOSTS,
+        so their scanners are listed (looked for again when they change)."""
+        hosts = list(hosts)
+        if hosts == self.net_hosts:
+            return
+        self.net_hosts = hosts
+        if self.scanners is not None or self.searching:
+            self.stale = True  # a search running now asks the old ones
+            if self.isVisible():
+                self.find_scanners()
+
+    def _env(self):
+        return scanner.sane_env(self.net_hosts)
 
     def set_printer(self, printer):
         """The window's printer selection changed: prefer its scanner (a
@@ -350,7 +375,10 @@ class ScanPanel(QWidget):
         if self.scanners is None or self.searching or not self.idle() or \
                 self.quitting:
             return  # applied when the panel is idle again
-        key = self._usb_key()
+        if self.stale and self.isVisible():
+            self.find_scanners()
+            return
+        key = self._key()
         i = scanner.match_printer(self.scanners, self.printer)
         if i is not None:
             if key != self.matched_for:
@@ -359,7 +387,8 @@ class ScanPanel(QWidget):
                     self.device_box.setCurrentIndex(i)  # reads its options
                     return
         elif self.printer and key != self.searched_for and self.isVisible():
-            self.find_scanners()  # USB address changed (reconnected?)
+            # USB address changed (reconnected?), or another print server
+            self.find_scanners()
             return
         if self.dev_ready:
             self._device_note(self.device_box.currentData())
@@ -370,11 +399,16 @@ class ScanPanel(QWidget):
         self.set_printer(self.printer)
 
     def idle(self):
-        return self.proc is None and not self.saving
+        return self.proc is None and not self.saving and not self.checking
 
-    def _usb_key(self):
+    def _key(self):
+        """The printer's USB address, or its print server."""
         p = self.printer
-        return (p.get("bus"), p.get("address")) if p else None
+        if not p:
+            return None
+        if p.get("remote"):
+            return ("net", p["remote"]["host"])
+        return (p.get("bus"), p.get("address"))
 
     def shutdown(self):
         """Application quits: stop a running scan cleanly, let a save end."""
@@ -395,6 +429,7 @@ class ScanPanel(QWidget):
     def find_scanners(self):
         if self.searching or not self.idle():
             return
+        self.stale = False
         if not scanner.scanimage_path():
             self.scanners = []
             self.device_box.clear()
@@ -405,12 +440,14 @@ class ScanPanel(QWidget):
             self._update_buttons()
             return
         self.searching = True
-        self.searched_for = self._usb_key()
+        self.searched_for = self._key()
         self.dev_ready = False
         self.opt_gen += 1  # drop option reads still running
         self.device_note.setText("Looking for scanners…")
         self._update_buttons()
-        _submit(scanner.list_scanners, self._found, self._find_failed)
+        env = self._env()
+        _submit(lambda: scanner.list_scanners(env=env), self._found,
+                self._find_failed)
 
     def _find_failed(self, msg):
         self.searching = False
@@ -421,6 +458,9 @@ class ScanPanel(QWidget):
 
     def _found(self, found):
         self.searching = False
+        if self.stale and self.isVisible() and self.idle():
+            self.find_scanners()  # print servers came or went meanwhile
+            return
         self.scanners = found
         prev = self.device_box.currentData()
         self.device_box.blockSignals(True)
@@ -429,7 +469,7 @@ class ScanPanel(QWidget):
             self.device_box.addItem(scanner.label(s), s["name"])
             self.device_box.setItemData(k, s["name"], Qt.ToolTipRole)
         names = [s["name"] for s in found]
-        key = self._usb_key()
+        key = self._key()
         i = scanner.match_printer(found, self.printer)
         if prev in names and (i is None or key == self.matched_for):
             i = names.index(prev)  # keep the scanner in use
@@ -460,7 +500,8 @@ class ScanPanel(QWidget):
             return
         self.device_note.setText("Reading the scanner's options…")
         self._update_buttons()
-        _submit(lambda: scanner.device_options(dev),
+        env = self._env()
+        _submit(lambda: scanner.device_options(dev, env=env),
                 lambda o: self._options(o, gen, dev, None),
                 lambda m: self._options(None, gen, dev, m))
 
@@ -497,9 +538,11 @@ class ScanPanel(QWidget):
         note = "SANE device %s" % dev
         host = scanner.split_net(dev)[0]
         i = scanner.match_printer(self.scanners or [], self.printer)
+        mine = i is not None and self.scanners[i]["name"] == dev
         if host:
-            note += " (on %s, through its saned)" % host
-        elif i is not None and self.scanners[i]["name"] == dev:
+            note += " (%son %s, through its saned)" % (
+                "the selected printer's scanner " if mine else "", host)
+        elif mine:
             note += " (the selected printer's scanner)"
         self.device_note.setText(note)
 
@@ -513,13 +556,47 @@ class ScanPanel(QWidget):
 
     def start(self):
         dev = self.device_box.currentData()
-        exe = scanner.scanimage_path()
-        if not dev or not exe or not self.idle() or not self.dev_ready or \
-                self.searching or self.quitting:
+        if not dev or not scanner.scanimage_path() or not self.idle() or \
+                not self.dev_ready or self.searching or self.quitting:
             return
         if not self.folder():
             self.say("Choose a folder for the scans first.")
             return
+        host = scanner.split_net(dev)[0]
+        if host and self.server_busy and \
+                any(scanner.same_host(host, h) for h in self.net_hosts):
+            # SANE's ricoh2 resets the printer's USB device when a scan
+            # starts: a job printing there would break off. Asked now (on
+            # a worker): the window's last reading may be old or none.
+            self.checking = True
+            self.say("Asking the print server at %s whether it prints…"
+                     % host)
+            self._update_buttons()
+            ask = self.server_busy
+            _submit(lambda: ask(host),
+                    lambda busy: self._checked(dev, host, busy),
+                    lambda _m: self._checked(dev, host, None))
+            return
+        self._scan(dev)
+
+    def _checked(self, dev, host, busy):
+        """The print server said whether it prints: scan, or say why not."""
+        self.checking = False
+        if not shiboken6.isValid(self):
+            return
+        if busy == "printing":
+            self.say("The print server at %s is printing: scan when the "
+                     "job has finished. A scan starting now would reset "
+                     "the printer and break the job off." % host)
+        elif self.quitting or dev != self.device_box.currentData():
+            self.say("")
+        else:
+            self._scan(dev)
+            return
+        self._now_idle()
+
+    def _scan(self, dev):
+        exe = scanner.scanimage_path()
         mode = self.mode_box.currentData() if self.mode_box.count() else None
         res = self.res_box.currentData() if self.res_box.count() else None
         src = self.source_box.currentData() if self.source_box.count() else None
@@ -535,6 +612,11 @@ class ScanPanel(QWidget):
         proc = QProcess(self)
         proc.setProgram(exe)
         proc.setArguments(scanner.scan_args(dev, mode, res, src))
+        env = self._env()
+        if env is not None:
+            penv = QProcessEnvironment.systemEnvironment()
+            penv.insert("SANE_NET_HOSTS", env["SANE_NET_HOSTS"])
+            proc.setProcessEnvironment(penv)
         proc.setStandardOutputFile(self.pnm)
         proc.readyReadStandardError.connect(self._stderr)
         proc.finished.connect(self._finished)

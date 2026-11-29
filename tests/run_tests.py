@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -22,6 +23,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
@@ -834,6 +836,57 @@ def _server_module():
 
 
 @unittest.skipUnless(os.path.exists(FAKE_TOOL), "make fake first")
+class NetBackend(unittest.TestCase):
+    """build/ricohnet: a print server's queue, rendered here. It runs CUPS's
+    ipp backend (here a stand-in that records what it gets) with the stream
+    named raw, so the server passes it on instead of running the driver."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.makedirs(os.path.join(self.tmp.name, "backend"))
+        self.record = os.path.join(self.tmp.name, "record")
+        ipp = os.path.join(self.tmp.name, "backend", "ipp")
+        with open(ipp, "w") as fh:
+            fh.write('#!/bin/sh\n{ printf "%%s\\n" "$DEVICE_URI" "$FINAL_CONTENT_TYPE" '
+                     '"$#" "$@"; cat; } > "%s"\n' % self.record)
+        os.chmod(ipp, 0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_backend(self, uri, *args, data=b""):
+        env = {"PATH": os.environ.get("PATH", ""), "CUPS_SERVERBIN": self.tmp.name,
+               "DEVICE_URI": uri, "FINAL_CONTENT_TYPE": "application/vnd.cups-raster"}
+        return subprocess.run([os.path.join(BUILD, "ricohnet")] + list(args),
+                              input=data, capture_output=True, env=env)
+
+    def test_runs_ipp_with_the_stream_named_raw(self):
+        r = self.run_backend("ricohnet://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+                             "7", "hwang", "a title", "2", "x=y", data=b"\x1b%-12345X@PJL")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.record, "rb") as fh:
+            lines = fh.read().split(b"\n", 8)
+        self.assertEqual(lines[:8], [b"ipp://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+                                     b"application/vnd.cups-raw", b"5", b"7", b"hwang",
+                                     b"a title", b"2", b"x=y"])
+        self.assertEqual(lines[8], b"\x1b%-12345X@PJL")  # stdin passed on unchanged
+        r = self.run_backend("ricohnet://[fd00::7]:631/printers/Q", "1", "u", "t", "1", "",
+                             os.path.join(self.tmp.name, "record"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.record, "rb") as fh:
+            self.assertTrue(fh.read().startswith(b"ipp://[fd00::7]:631/printers/Q\n"))
+
+    def test_refuses_other_uris_and_lists_itself(self):
+        for uri in ("ipp://h/printers/Q", "ricohnet://", "ricohnet:///printers/Q"):
+            r = self.run_backend(uri, "1", "u", "t", "1", "")
+            self.assertEqual(r.returncode, 1, uri)
+            self.assertIn(b"Not a ricohnet:// device URI", r.stderr)
+        self.assertFalse(os.path.exists(self.record))
+        r = subprocess.run([os.path.join(BUILD, "ricohnet")], capture_output=True)
+        self.assertEqual(r.stdout.strip(), b'network ricohnet "Unknown" '
+                                           b'"Ricoh SP 1xx through a print server"')
+
+
 class StatusServer(unittest.TestCase):
     """server/ricoh-sp1xx-server, the Android app's live status, on the fake tool."""
 
@@ -1307,6 +1360,549 @@ class StatusServer(unittest.TestCase):
         self.assertEqual(lookups, ["tablet.lan"] * 2)
 
 
+def _remote_module():
+    sys.path.insert(0, os.path.join(ROOT, "gui"))
+    try:
+        from ricoh_monitor import remote  # no Qt needed
+        return remote
+    finally:
+        sys.path.pop(0)
+
+
+MODEL = "Ricoh SP 112SU DDST, ricoh-sp1xx 1.0.0"
+
+# lpinfo, lpadmin and pkexec for remote.create_queue; each logs its argv.
+FAKE_ADMIN = r'''
+import json, os, sys
+name = os.path.basename(sys.argv[0])
+with open(os.environ["FAKEADMIN_LOG"], "a") as fh:
+    fh.write(json.dumps([name] + sys.argv[1:]) + "\n")
+if name == "lpinfo":
+    print(os.environ.get("FAKE_LPINFO", ""))
+elif name == "pkexec":
+    if os.environ.get("FAKE_PKEXEC") == "fail":
+        print("Error executing command as another user: Not authorized",
+              file=sys.stderr)
+        sys.exit(127)
+    os.environ["FAKE_ROOT"] = "1"
+    os.execv(sys.argv[1], sys.argv[1:])
+else:
+    if "-m" in sys.argv or "-P" in sys.argv:  # as CUPS 2.4's says
+        print("lpadmin: Printer drivers are deprecated and will stop working "
+              "in a future version of CUPS.", file=sys.stderr)
+    err = os.environ.get("FAKE_LPADMIN", "")
+    if err == "deny":
+        err = "" if os.environ.get("FAKE_ROOT") else "lpadmin: Forbidden"
+    if err:
+        sys.exit(err)
+'''
+
+
+class FakeCups:
+    """A pycups Connection to a CUPS that has `printers`."""
+
+    def __init__(self, printers):
+        self.printers = printers
+
+    def getPrinters(self):  # noqa: N802 - pycups naming
+        return dict(self.printers)
+
+    def getPrinterAttributes(self, name, requested_attributes=None):  # noqa: N802
+        for n, a in self.printers.items():
+            if n.lower() == name.lower():  # CUPS names ignore case
+                return dict(a, **{"printer-name": n})
+        raise _remote_module().cups.IPPError(
+            1030, "The printer or class does not exist.")
+
+
+class Remote(unittest.TestCase):
+    """gui/ricoh_monitor/remote.py: addresses, a print server's queues and
+    the local queue (fake pycups, lpinfo, lpadmin and pkexec)."""
+
+    rm = _remote_module()
+    PRINTERS = {
+        "RICOH_SP_112SU_DDST": {"printer-make-and-model": MODEL,
+                                "printer-is-shared": True},
+        "Unshared": {"printer-make-and-model": MODEL,
+                     "printer-is-shared": False},
+        "HP": {"printer-make-and-model": "HP LaserJet, driverless 2.0",
+               "printer-is-shared": True}}
+    SERVER = {"host": "192.168.88.7", "port": 631, "model": MODEL,
+              "queue": "RICOH_SP_112SU_DDST"}
+    NAME = "Ricoh_SP_112SU_on_192_168_88_7"
+    # ricohnet://: CUPS's ipp backend would label the driver's output as
+    # CUPS raster, and the server would run the driver on it again.
+    ARGS = ["-p", NAME, "-E", "-v",
+            "ricohnet://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+            "-m", "lsb/usr/ricoh-sp1xx/Ricoh-SP_112SU.ppd",
+            "-D", "Ricoh SP 112SU on 192.168.88.7 (print server)",
+            "-L", "Print server 192.168.88.7", "-o", "printer-is-shared=false"]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.bin = os.path.join(tmp.name, "bin")
+        os.makedirs(self.bin)
+        for name in ("lpinfo", "lpadmin", "pkexec"):
+            path = os.path.join(self.bin, name)
+            with open(path, "w") as fh:
+                fh.write("#!%s -I\n%s" % (sys.executable, FAKE_ADMIN))
+            os.chmod(path, 0o755)
+        self.admin_log = os.path.join(tmp.name, "admin.log")
+        # Only the fakes on PATH: never the real lpadmin or pkexec.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+        env.update(PATH=self.bin, FAKEADMIN_LOG=self.admin_log)
+        for patch in (mock.patch.dict(os.environ, env, clear=True),
+                      mock.patch.object(self.rm, "PPD_DIR",
+                                        os.path.join(tmp.name, "ppd"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.made = []
+
+    def calls(self):
+        if not os.path.exists(self.admin_log):
+            return []
+        with open(self.admin_log) as fh:
+            return [json.loads(line) for line in fh]
+
+    def error(self, fn, *args, **kw):
+        with self.assertRaises(self.rm.RemoteError) as cm:
+            fn(*args, **kw)
+        return str(cm.exception)
+
+    def find(self, address, printers=None, fail=None):
+        """find_queues on a FakeCups; self.made: the connections made."""
+        def connect(host, port, timeout):
+            self.made.append((host, port, timeout))
+            if fail:
+                raise fail
+            return FakeCups(self.PRINTERS if printers is None else printers)
+        return self.rm.find_queues(address, connect=connect)
+
+    def test_addresses(self):
+        rm = self.rm
+        for text, want in (
+                ("192.168.88.7", ("192.168.88.7", 631, None)),
+                (" 192.168.88.7:8631 ", ("192.168.88.7", 8631, None)),
+                ("PrintServer.local", ("printserver.local", 631, None)),
+                ("[fd00::1]:8631", ("fd00::1", 8631, None)),
+                ("fd00::1", ("fd00::1", 631, None)),
+                ("ipp://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+                 ("192.168.88.7", 631, "RICOH_SP_112SU_DDST")),
+                ("ipp://[fd00::1]/printers/Q", ("fd00::1", 631, "Q")),
+                ("http://192.168.88.7:631/printers/Q/",  # from a browser
+                 ("192.168.88.7", 631, "Q")),
+                ("192.168.88.7/printers/Q", ("192.168.88.7", 631, "Q")),
+                ("ipp://192.168.88.7/", ("192.168.88.7", 631, None)),
+                ("ipp://192.168.88.7/printers/a%2Fb",
+                 ("192.168.88.7", 631, None))):
+            self.assertEqual(rm.parse_address(text), want, text)
+        self.assertEqual(self.error(rm.parse_address, " "),
+                         "Enter the print server's address.")
+        for text in ("host:abc", "host:70000", "a b", "ipp://", "[nope]",
+                     "ipp://:631/printers/Q"):
+            self.assertEqual(self.error(rm.parse_address, text),
+                             '"%s" is not an address.' % text)
+        for uri, want in (
+                ("ricohnet://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+                 ("192.168.88.7", 631, "RICOH_SP_112SU_DDST")),
+                ("RicohNet://[fd00::1]:8631/printers/Q",
+                 ("fd00::1", 8631, "Q")),
+                ("ipp://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+                 ("192.168.88.7", 631, "RICOH_SP_112SU_DDST")),
+                ("ipps://[fd00::1]/printers/Q?waitjob=false",
+                 ("fd00::1", 631, "Q")),
+                ("ricohsp://RICOH/SP%20112SU?serial=X", None),
+                ("usb://RICOH/SP%20112SU?serial=X", None),
+                ("ipp://192.168.88.7/ipp/print", None),  # driverless
+                ("http://192.168.88.7:631/printers/Q", None),
+                ("ipp://192.168.88.7:x/printers/Q", None), ("", None),
+                (None, None)):
+            self.assertEqual(rm.server_of_uri(uri), want, uri)
+        self.assertEqual(rm.StatusService("fd00::1").where, "[fd00::1]:6631")
+        for cls in (rm.Unavailable, rm.Refused):
+            self.assertTrue(issubclass(cls, rm.RemoteError))
+        self.assertTrue(issubclass(rm.RemoteError, rm.DeviceError))
+
+    def test_names(self):
+        rm = self.rm
+        self.assertEqual(rm.local_queue_name(self.SERVER), self.NAME)
+        v6 = dict(self.SERVER, host="fd00::1", port=8631)
+        self.assertEqual(rm.local_queue_name(v6), "Ricoh_SP_112SU_on_fd00_1_8631")
+        self.assertEqual(rm.label(v6), "Ricoh SP 112SU on [fd00::1]:8631 "
+                                       "(print server)")
+        # Another queue of that server has the name: its own, with the
+        # queue in it (CUPS names ignore case).
+        annex = dict(self.SERVER, queue="Annex")
+        self.assertEqual(rm.local_queue_name(annex, ["x", self.NAME.lower()]),
+                         self.NAME + "_Annex")
+        self.assertEqual(rm.local_queue_name(annex, ["x", None, ""]),
+                         self.NAME)
+        self.assertEqual(rm.label(annex, True), "Ricoh SP 112SU on "
+                         "192.168.88.7 (print server, queue Annex)")
+        self.assertEqual(rm.printer_uri("fd00::1", 8631, "Q"),
+                         "ipp://[fd00::1]:8631/printers/Q")
+        self.assertEqual(rm.printer_uri("h", 631, "a b", "ricohnet"),
+                         "ricohnet://h:631/printers/a%20b")
+        for model, ppd in ((MODEL, "Ricoh-SP_112SU.ppd"),
+                           ("Ricoh SP 111 DDST, ricoh-sp1xx 1.0.0",
+                            "Ricoh-SP_111.ppd"),
+                           ("Ricoh SP 110SF DDST, ricoh-sp1xx 1.0.0",
+                            "Ricoh-SP_110SF.ppd"),
+                           ("", "Ricoh-SP_112.ppd"),
+                           ("Ricoh SP 150SU, ricoh-sp1xx", "Ricoh-SP_112.ppd")):
+            self.assertEqual(rm.model_ppd(model),
+                             ("lsb/usr/ricoh-sp1xx/" + ppd,
+                              os.path.join(rm.PPD_DIR, ppd)), model)
+        self.assertEqual(rm.model_name(""), "Ricoh SP 1xx")
+
+    def test_find_queues(self):
+        want = {"host": "192.168.88.7", "port": 631, "model": MODEL,
+                "queue": "RICOH_SP_112SU_DDST",
+                "uri": "ipp://192.168.88.7:631/printers/RICOH_SP_112SU_DDST"}
+        self.assertEqual(self.find("192.168.88.7"), [want])
+        self.assertEqual(self.made, [("192.168.88.7", 631, 5)])
+        found = self.find("ipp://[fd00::1]:8631/printers/ricoh_sp_112su_ddst")
+        self.assertEqual(found, [dict(
+            want, host="fd00::1", port=8631,
+            uri="ipp://[fd00::1]:8631/printers/RICOH_SP_112SU_DDST")])
+        self.assertEqual(self.made[-1], ("fd00::1", 8631, 5))
+        two = dict(self.PRINTERS, Annex=self.PRINTERS["RICOH_SP_112SU_DDST"])
+        self.assertEqual([q["queue"] for q in self.find("h", two)],
+                         ["Annex", "RICOH_SP_112SU_DDST"])
+
+        hp = {"HP": self.PRINTERS["HP"], "U": self.PRINTERS["Unshared"]}
+        self.assertEqual(self.error(self.find, "192.168.88.7", hp),
+                         "The print server at 192.168.88.7:631 shares no "
+                         "printer with the Ricoh SP 1xx driver (found: HP).")
+        self.assertIn("(found: HP)",
+                      self.error(self.find, "ipp://192.168.88.7/printers/hp"))
+        self.assertEqual(self.error(self.find, "192.168.88.7", {}),
+                         "The print server at 192.168.88.7:631 shares no "
+                         "printers. Run server-setup.sh there.")
+        for fail in (RuntimeError("failed to connect to server"),
+                     ConnectionRefusedError(), TimeoutError()):
+            self.assertEqual(self.error(self.find, "192.168.88.7", fail=fail),
+                             "Cannot connect to the print server at "
+                             "192.168.88.7:631. Is it on and on this network?")
+        self.assertEqual(self.error(self.find, "nowhere.lan",
+                                    fail=socket.gaierror()),
+                         "Unknown print server address: nowhere.lan.")
+        n = len(self.made)
+        self.assertIn("not an address", self.error(self.find, "h:x"))
+        self.assertEqual(len(self.made), n)  # never tried
+        cups = self.rm.cups
+        if cups is None:
+            return
+        self.assertEqual(self.error(self.find, "h/printers/Nope"),
+                         "The print server at h:631 has no printer Nope.")
+        self.assertIn("refuses this computer (Forbidden)", self.error(
+            self.find, "h", fail=cups.IPPError(1025, "Forbidden")))
+        with socket.socket() as s:  # a port nothing listens on
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.assertIn("Cannot connect", self.error(
+            self.rm.find_queues, "127.0.0.1:%d" % port, timeout=2))
+
+    def test_create_queue(self):
+        rm = self.rm
+        os.environ["FAKE_LPINFO"] = (
+            "drv:///sample.drv/generic.ppd Generic PostScript Printer\n"
+            "lsb/usr/ricoh-sp1xx/Ricoh-SP_112SU.ppd.orig Old copy\n"
+            "lsb/usr/ricoh-sp1xx/Ricoh-SP_112SU.ppd " + MODEL)
+        self.assertEqual(rm.create_queue(self.SERVER), self.NAME)
+        self.assertEqual(self.calls(), [["lpinfo", "-m"],
+                                        ["lpadmin"] + self.ARGS])
+        # CUPS does not list it yet: the PPD file, if there is one.
+        os.environ["FAKE_LPINFO"] = ""
+        os.remove(self.admin_log)
+        self.assertIn("run ./install.sh first",
+                      self.error(rm.create_queue, self.SERVER))
+        self.assertEqual(self.calls(), [["lpinfo", "-m"]])
+        ppd = os.path.join(rm.PPD_DIR, "Ricoh-SP_112SU.ppd")
+        os.makedirs(rm.PPD_DIR)
+        open(ppd, "w").close()
+        os.remove(self.admin_log)
+        rm.create_queue(self.SERVER)
+        self.assertEqual(self.calls()[1], ["lpadmin"] + self.ARGS[:5] +
+                         ["-P", ppd] + self.ARGS[7:])
+        # A second queue of the server: never lpadmin -p on the first's.
+        os.remove(self.admin_log)
+        annex = dict(self.SERVER, queue="Annex")
+        self.assertEqual(rm.create_queue(annex, taken=[self.NAME]),
+                         self.NAME + "_Annex")
+        self.assertEqual(self.calls()[1], [
+            "lpadmin", "-p", self.NAME + "_Annex", "-E", "-v",
+            "ricohnet://192.168.88.7:631/printers/Annex", "-P", ppd,
+            "-D", "Ricoh SP 112SU on 192.168.88.7 (print server, queue "
+            "Annex)"] + self.ARGS[9:])
+
+    def test_tools_in_sbin(self):
+        # Debian and openSUSE have lpinfo and lpadmin in /usr/sbin, which a
+        # user's PATH does not have.
+        rm = self.rm
+        sbin = os.path.join(os.path.dirname(self.bin), "sbin")
+        os.makedirs(sbin)
+        for name in ("lpinfo", "lpadmin"):
+            os.rename(os.path.join(self.bin, name), os.path.join(sbin, name))
+        os.environ["FAKE_LPINFO"] = "lsb/usr/ricoh-sp1xx/Ricoh-SP_112SU.ppd x"
+        os.environ["FAKE_LPADMIN"] = "deny"
+        with mock.patch.object(rm, "SBIN", sbin):
+            self.assertEqual(rm.create_queue(self.SERVER), self.NAME)
+            rm.remove_queue(self.NAME)
+        lpadmin = os.path.join(sbin, "lpadmin")
+        self.assertEqual(self.calls(), [
+            ["lpinfo", "-m"], ["lpadmin"] + self.ARGS,
+            ["pkexec", lpadmin] + self.ARGS, ["lpadmin"] + self.ARGS,
+            ["lpadmin", "-x", self.NAME], ["pkexec", lpadmin, "-x", self.NAME],
+            ["lpadmin", "-x", self.NAME]])
+
+    def test_create_queue_as_administrator(self):
+        rm = self.rm
+        os.environ["FAKE_LPINFO"] = "lsb/usr/ricoh-sp1xx/Ricoh-SP_112SU.ppd x"
+        os.environ["FAKE_LPADMIN"] = "deny"
+        lpadmin = os.path.join(self.bin, "lpadmin")
+        self.assertEqual(rm.create_queue(self.SERVER), self.NAME)
+        self.assertEqual(self.calls()[1:], [["lpadmin"] + self.ARGS,
+                                            ["pkexec", lpadmin] + self.ARGS,
+                                            ["lpadmin"] + self.ARGS])
+        sudo = shlex.join(["sudo", "lpadmin"] + self.ARGS)
+        os.environ["FAKE_PKEXEC"] = "fail"
+        msg = self.error(rm.create_queue, self.SERVER)
+        self.assertIn("(Error executing command as another user: Not "
+                      "authorized). Run this in a terminal:\n  " + sudo, msg)
+        # Another failure: no administrator would help.
+        os.environ["FAKE_LPADMIN"] = 'lpadmin: Bad device-uri "ipp".'
+        os.remove(self.admin_log)
+        msg = self.error(rm.create_queue, self.SERVER)
+        self.assertEqual(msg, 'lpadmin failed (lpadmin: Bad device-uri '
+                              '"ipp".). Run this in a terminal to try again:'
+                              '\n  ' + sudo)
+        self.assertEqual(len(self.calls()), 2)  # lpinfo, lpadmin
+        # Installed before the ricohnet backend came.
+        os.environ["FAKE_LPADMIN"] = ('lpadmin: Bad device-uri scheme '
+                                      '"ricohnet".')
+        self.assertIn("no ricohnet backend yet: run ./install.sh again",
+                      self.error(rm.create_queue, self.SERVER))
+        os.environ["FAKE_LPADMIN"] = "deny"
+        os.remove(os.path.join(self.bin, "pkexec"))
+        os.remove(self.admin_log)
+        msg = self.error(rm.create_queue, self.SERVER)
+        self.assertEqual(msg, "Changing printers needs an administrator on "
+                              "this computer (lpadmin: Forbidden). Run this "
+                              "in a terminal:\n  " + sudo)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_remove_queue(self):
+        rm = self.rm
+        rm.remove_queue(self.NAME)
+        os.environ["FAKE_LPADMIN"] = ("lpadmin: The printer or class does "
+                                      "not exist.")
+        rm.remove_queue(self.NAME)  # gone already
+        os.environ["FAKE_LPADMIN"] = "deny"
+        rm.remove_queue(self.NAME)
+        x = ["-x", self.NAME]
+        self.assertEqual(self.calls(), [
+            ["lpadmin"] + x, ["lpadmin"] + x, ["lpadmin"] + x,
+            ["pkexec", os.path.join(self.bin, "lpadmin")] + x,
+            ["lpadmin"] + x])
+        os.environ["FAKE_LPADMIN"] = "lpadmin: Unable to connect to server"
+        self.assertIn("sudo lpadmin -x " + self.NAME,
+                      self.error(rm.remove_queue, self.NAME))
+
+
+def _http_answer(status, body, kind="application/json"):
+    return (b"HTTP/1.1 %d X\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
+            b"Connection: close\r\n\r\n%s" % (status, kind.encode(),
+                                              len(body), body))
+
+
+@unittest.skipUnless(os.path.exists(FAKE_TOOL), "make fake first")
+class RemoteStatus(unittest.TestCase):
+    """remote.StatusService against server/ricoh-sp1xx-server on the fake
+    tool."""
+
+    rm = _remote_module()
+    PIN = StatusServer.PIN
+    # StatusServer's fixture: the server on 127.0.0.1 with the fake tool.
+    setUp, tearDown, stop, start, set_pin, plug, tool = (
+        StatusServer.setUp, StatusServer.tearDown, StatusServer.stop,
+        StatusServer.start, StatusServer.set_pin, StatusServer.plug,
+        StatusServer.tool)
+
+    def service(self):
+        return self.rm.StatusService("127.0.0.1", self.port)
+
+    def refused(self, code, fn, *args):
+        with self.assertRaises(self.rm.Refused) as cm:
+            fn(*args)
+        self.assertEqual(cm.exception.code, code, str(cm.exception))
+        return str(cm.exception)
+
+    def answering(self, answer, delay=0):
+        """A port that answers every request with `answer` (None: never)
+        after `delay` s; returns it and the list of connections taken."""
+        srv = socket.create_server(("127.0.0.1", 0))
+        srv.settimeout(0.05)
+        conns, done = [], threading.Event()
+
+        def serve():
+            while not done.is_set():
+                try:
+                    c, _ = srv.accept()
+                except TimeoutError:
+                    continue
+                conns.append(c)
+                c.recv(65536)
+                time.sleep(delay)
+                if answer is not None:
+                    c.sendall(answer)
+                    c.close()
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+
+        def end():
+            done.set()
+            thread.join()
+            srv.close()
+            for c in conns:
+                c.close()
+        self.addCleanup(end)
+        return srv.getsockname()[1], conns
+
+    def test_reads(self):
+        self.start()
+        svc = self.service()
+        hello = svc.hello()
+        self.assertEqual((hello["service"], hello["api"], hello["writes"]),
+                         ("ricoh-sp1xx", 1, False))
+        # Never through a proxy: the print server is on this network.
+        r = subprocess.run(
+            [sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); "
+             "from ricoh_monitor import remote; print(remote.StatusService("
+             "'127.0.0.1', %d).hello()['service'])"
+             % (os.path.join(ROOT, "gui"), self.port)],
+            env=dict(os.environ, http_proxy="http://127.0.0.1:9", no_proxy=""),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout, "ricoh-sp1xx\n", r.stderr)
+        state = svc.state()
+        self.assertEqual((state["busy"], state["status"]),
+                         (None, self.tool("status")))
+        for kind, cmd in (("info", "info"), ("counters", "counters"),
+                          ("joblog", "joblog"), ("settings", "get")):
+            self.assertEqual(svc.read(kind), self.tool(cmd), kind)
+            self.assertEqual(svc.read(kind, fresh=True), self.tool(cmd), kind)
+        self.assertIs(svc.read("schema", fresh=True)["writes_enabled"], False)
+        self.refused("not_found", svc.read, "nope")
+        self.start(FAKEUSB_ABSENT="1")  # the tool's errors are data
+        self.assertIn("not found", self.service().read("info")["error"])
+
+    def test_writes(self):
+        self.start()
+        values = {"low_humidity": True, "image_density": 2}
+        self.assertIn("server-setup.sh --pin", self.refused(
+            "no_pin", self.service().set, values, self.PIN))
+        self.set_pin()
+        self.start()
+        svc = self.service()
+        self.refused("pin_required", svc.set, values, "")
+        self.assertEqual(self.refused("pin_wrong", svc.set, values,
+                                      "pin-4712"), "Wrong PIN.")
+        self.refused("pin_wrong", svc.set, values, "pïn-4711")  # unsendable
+        self.assertEqual(svc.set(values, self.PIN), {"ok": True})
+        got = svc.read("settings")["values"]
+        self.assertEqual((got["low_humidity"], got["image_density"]), (1, 2))
+        self.assertIn("out of range", svc.set({"energy_saver_2_timer": 999},
+                                              self.PIN)["error"])
+        self.assertEqual(svc.report("test", self.PIN), {"ok": True})
+        self.refused("bad_request", svc.report, "registration", self.PIN)
+        self.plug(printing=True)
+        self.assertIn("printing", self.refused("busy", svc.report, "test",
+                                               self.PIN))
+        for _ in range(5):
+            self.refused("pin_wrong", svc.report, "test", "wrong")
+        self.assertIn("Too many wrong PINs", self.refused(
+            "pin_locked", svc.report, "test", self.PIN))
+        self.start(RICOH_DISABLE_WRITES="1")
+        self.assertIn("RICOH_DISABLE_WRITES", self.refused(
+            "writes_disabled", self.service().set, values, self.PIN))
+
+    def test_no_service(self):
+        rm = self.rm
+        with socket.socket() as s:  # a port nothing listens on
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with self.assertRaises(rm.Unavailable) as cm:
+            rm.StatusService("127.0.0.1", port).state()
+        self.assertEqual(str(cm.exception), (
+            "No live status from the print server at 127.0.0.1 (port %d): "
+            "run server-setup.sh there again to add it, or check that it is "
+            "on." % port))
+        # Something else on that port.
+        port, _ = self.answering(_http_answer(404, b"<h1>Not Found</h1>",
+                                              "text/html"))
+        with self.assertRaises(rm.Unavailable):
+            rm.StatusService("127.0.0.1", port).hello()
+        for answer in (_http_answer(200, b"<html>"), b"garbage\r\n\r\n"):
+            port, _ = self.answering(answer)
+            with self.assertRaises(rm.RemoteError) as cm:
+                rm.StatusService("127.0.0.1", port).hello()
+            self.assertNotIsInstance(cm.exception, rm.Unavailable)
+        port, _ = self.answering(_http_answer(500, b'{"error": "Oops."}'))
+        self.assertEqual(self.refused("", rm.StatusService("127.0.0.1",
+                                                           port).hello),
+                         "Oops.")
+        # Taken, never answered: a plain error, and the write is not sent
+        # again.
+        port, conns = self.answering(None)
+        with mock.patch.object(rm, "READ_TIMEOUT", 0.3):
+            with self.assertRaises(rm.RemoteError) as cm:
+                rm.StatusService("127.0.0.1", port).set({"x": 1}, self.PIN)
+        self.assertEqual(str(cm.exception), "The print server's status "
+                         "service at 127.0.0.1:%d does not answer." % port)
+        time.sleep(0.2)
+        self.assertEqual(len(conns), 1)
+
+    def test_timeouts(self):
+        rm = self.rm
+        # Connected within CONNECT_TIMEOUT, the answer is waited for up to
+        # READ_TIMEOUT: the server waits for the printer (up to 45 s).
+        port, _ = self.answering(_http_answer(200, b'{"service": "x"}'),
+                                 delay=0.8)
+        with mock.patch.object(rm, "CONNECT_TIMEOUT", 0.2), \
+                mock.patch.object(rm, "READ_TIMEOUT", 10):
+            self.assertEqual(rm.StatusService("127.0.0.1", port).hello(),
+                             {"service": "x"})
+        # A connection that times out: a firewall drops the port where
+        # the service is not set up (postmarketOS's does).
+        with mock.patch("socket.create_connection",
+                        side_effect=TimeoutError("timed out")):
+            with self.assertRaises(rm.Unavailable):
+                rm.StatusService("192.0.2.1").state()
+        # The app quits: abort() ends a wait at once.
+        port, conns = self.answering(None)
+        failed = []
+
+        def ask():
+            try:
+                rm.StatusService("127.0.0.1", port).state()
+            except rm.RemoteError as e:
+                failed.append(e)
+        with mock.patch.object(rm, "READ_TIMEOUT", 30):
+            t = threading.Thread(target=ask, daemon=True)
+            t.start()
+            end = time.monotonic() + 10
+            while not conns and time.monotonic() < end:
+                time.sleep(0.01)
+            time.sleep(0.2)  # sent, waiting for the answer
+            begun = time.monotonic()
+            rm.abort()
+            t.join(10)
+        self.assertLess(time.monotonic() - begun, 3)
+        self.assertEqual(len(failed), 1)
+        self.assertNotIsInstance(failed[0], rm.Unavailable)
+
+
 @unittest.skipUnless(shutil.which("cupstestppd"), "cupstestppd not available")
 class Ppd(unittest.TestCase):
     def test_ppds_pass(self):
@@ -1420,6 +2016,32 @@ class ScanHelpers(unittest.TestCase):
         self.assertEqual(self.sc.preferred_index(both, None), 2)
         self.assertEqual(self.sc.split_net("ricoh2:libusb:1:2"),
                          (None, "ricoh2:libusb:1:2"))
+
+    def test_print_servers(self):
+        sc = self.sc
+        # SANE_NET_HOSTS: colon-separated, IPv6 addresses in brackets.
+        env = sc.sane_env(["192.168.88.7", "FD00::1", "[fd00::2]", "Scan.lan"],
+                          {"SANE_NET_HOSTS": "scan.lan:[fd00::1]", "X": "1"})
+        self.assertEqual(env, {"X": "1", "SANE_NET_HOSTS":
+                               "scan.lan:[fd00::1]:192.168.88.7:[fd00::2]"})
+        self.assertEqual(sc.sane_env(["h"], {}), {"SANE_NET_HOSTS": "h"})
+        self.assertIsNone(sc.sane_env([], {}))
+        self.assertIsNone(sc.sane_env(["[FD00::1]"],
+                                      {"SANE_NET_HOSTS": "[fd00::1]"}))
+        # A print server's printer: the (Ricoh) scanner through its saned.
+        found = sc.parse_device_list(
+            "ricoh2:libusb:001:005\tRicoh\tAficio\tflatbed scanner\n"
+            "net:pine:escl:x\tHP\tx\tflatbed\n"
+            "net:[fd00::1]:ricoh2:libusb:001:005\tRicoh\tAficio\tscanner\n"
+            "net:pine:ricoh2:libusb:002:003\tRicoh\tAficio\tscanner\n")
+
+        def server(host):
+            return {"remote": {"host": host, "port": 631, "queue": "Q"},
+                    "connected": True}
+        self.assertEqual(sc.match_printer(found, server("Pine")), 3)
+        self.assertEqual(sc.match_printer(found, server("fd00::1")), 2)
+        self.assertIsNone(sc.match_printer(found, server("other")))
+        self.assertEqual(sc.preferred_index(found, server("pine")), 3)
 
     def test_short_pnm(self):
         # ricoh2 announces more lines than it sends: keep the complete rows.
@@ -1571,6 +2193,7 @@ class ScanTab(unittest.TestCase):
                     "FAKESCAN_LOG": os.path.join(t, "log"),
                     "RICOH_MONITOR_CONFIG": os.path.join(t, "conf.ini")}
         os.environ.update(self.env)
+        self.net_hosts = os.environ.pop("SANE_NET_HOSTS", None)
         self.panel = self.scanpanel.ScanPanel()
         self.panel.folder_edit.setText(self.out)
         self.panel.set_printer({"connected": True, "bus": 1, "address": 5})
@@ -1583,8 +2206,11 @@ class ScanTab(unittest.TestCase):
         self.qapp.processEvents()
         for k in list(self.env) + ["FAKESCAN_DELAY", "FAKESCAN_ERROR",
                                    "FAKESCAN_DEVICES", "FAKESCAN_F_DELAY",
-                                   "FAKESCAN_A_DELAY", "FAKESCAN_RICOH2"]:
+                                   "FAKESCAN_A_DELAY", "FAKESCAN_RICOH2",
+                                   "SANE_NET_HOSTS"]:
             os.environ.pop(k, None)
+        if self.net_hosts is not None:
+            os.environ["SANE_NET_HOSTS"] = self.net_hosts
         tempfile.tempdir = None
         self.tmp.cleanup()
 
@@ -1605,6 +2231,7 @@ class ScanTab(unittest.TestCase):
         p.res_box.setCurrentIndex(p.res_box.findData(dpi))
         p.format_box.setCurrentIndex(p.format_box.findData(ext))
         p.start()
+        self.wait(lambda: not p.checking)  # a print server asked first
         self.assertTrue(p.scanning())
         self.wait(self.idle)
 
@@ -1659,6 +2286,87 @@ class ScanTab(unittest.TestCase):
         self.assertNotIn("selected printer's scanner", p.device_note.text())
         self.assertIsNone(self.scanpanel.scanner.match_printer(p.scanners,
                                                                p.printer))
+
+    def test_print_servers_scanner(self):
+        # Their hosts in SANE_NET_HOSTS (added to the user's), for every
+        # scanimage run; a print server's printer prefers its scanner.
+        p = self.panel
+        os.environ["SANE_NET_HOSTS"] = "scan.lan"
+        p.set_net_hosts(["192.168.88.7", "fd00::1"])
+        p.set_printer({"remote": {"host": "fd00::1", "port": 631,
+                                  "queue": "Q"}, "connected": True})
+        p.activate()  # the tab is shown: looked for again
+        self.wait(lambda: p.dev_ready and not p.searching)
+        self.assertEqual([p.device_box.itemData(i)
+                          for i in range(p.device_box.count())],
+                         ["ricoh2:libusb:001:005",
+                          "net:scan.lan:ricoh2:libusb:001:005",
+                          "net:192.168.88.7:ricoh2:libusb:001:005",
+                          "net:[fd00::1]:ricoh2:libusb:001:005"])
+        self.assertEqual(p.device_box.currentData(),
+                         "net:[fd00::1]:ricoh2:libusb:001:005")
+        self.assertIn("(the selected printer's scanner on [fd00::1], "
+                      "through its saned)", p.device_note.text())
+        self.scan("Gray", "300", "png")
+        with open(self.env["FAKESCAN_LOG"]) as f:
+            runs = f.read().splitlines()[-3:]
+        self.assertEqual([r.split()[0] for r in runs], ["-f", "-d", "-d"])
+        self.assertIn("--format=pnm", runs[2])
+        for r in runs:
+            self.assertTrue(r.endswith(
+                "  SANE_NET_HOSTS=scan.lan:192.168.88.7:[fd00::1]"), r)
+
+    def test_scan_refused_while_the_print_server_prints(self):
+        # SANE's ricoh2 resets the printer when a scan starts: the print
+        # server is asked just before a scan there, on a worker.
+        p = self.panel
+        p.set_net_hosts(["192.168.88.7"])
+        p.find_scanners()
+        self.wait(lambda: p.dev_ready and not p.searching)
+        p.device_box.setCurrentIndex(p.device_box.findData(
+            "net:192.168.88.7:ricoh2:libusb:001:005"))
+        self.wait(lambda: p.dev_ready)
+        busy, asked = {"192.168.88.7": "printing"}, []
+
+        def ask(host):
+            asked.append((host, threading.current_thread() is
+                          threading.main_thread()))
+            return busy.get(host)
+        p.server_busy = ask
+        p.start()
+        self.assertFalse(p.scan_btn.isEnabled())  # while it asks
+        self.wait(lambda: not p.checking)
+        self.assertFalse(p.scanning())
+        self.assertEqual(asked, [("192.168.88.7", False)])
+        self.assertIn("The print server at 192.168.88.7 is printing",
+                      p.message.text())
+        self.assertTrue(p.scan_btn.isEnabled())
+        with open(self.env["FAKESCAN_LOG"]) as f:
+            self.assertNotIn("--format=pnm", f.read())
+        busy.clear()  # the job has ended
+        self.scan("Gray", "300", "png")
+        self.assertIn("Saved", p.message.text())
+        self.assertEqual(len(asked), 2)
+        # Its own scanner on USB: no print server to ask.
+        p.device_box.setCurrentIndex(0)
+        self.wait(lambda: p.dev_ready)
+        self.scan("Gray", "300", "png")
+        self.assertEqual(len(asked), 2)
+
+    def test_print_server_added_during_a_search(self):
+        # The search running then asked SANE without it: looked again.
+        p = self.panel
+        p.show()
+        os.environ["FAKESCAN_F_DELAY"] = "0.5"
+        p.find_scanners()                   # Find pressed...
+        p.set_net_hosts(["192.168.88.7"])   # ...then the server added
+        p.set_printer({"remote": {"host": "192.168.88.7", "port": 631,
+                                  "queue": "Q"}, "connected": True})
+        self.wait(lambda: p.dev_ready and not p.searching)
+        self.assertFalse(p.stale)
+        self.assertEqual(p.device_box.currentData(),
+                         "net:192.168.88.7:ricoh2:libusb:001:005")
+        p.hide()
 
     def test_color_pdf_then_numbering(self):
         self.scan("Gray", "300", "pdf")
@@ -1779,11 +2487,14 @@ class Gui(unittest.TestCase):
                                    current=lambda: entry)
         return self.app.MainWindow.current_queue(me)
 
+    def queue(self, name, uri, **kw):
+        return self.app.cupsq.Queue(name=name, uri=uri, make_model=MODEL, **kw)
+
     def test_loose_queue_binds_to_the_only_unbound_printer(self):
         a = {"serial": "A", "connected": True}
         b = {"serial": "B", "connected": True}
-        qa = types.SimpleNamespace(name="qa", serial="A")
-        loose = types.SimpleNamespace(name="usb", serial=None)
+        qa = self.queue("qa", "ricohsp://RICOH/SP%20112SU?serial=A")
+        loose = self.queue("usb", "usb://RICOH/SP%20112SU")
         # B is the one printer without a queue: the loose queue is B's.
         self.assertIs(self.queue_of([a, b], [qa, loose], b), loose)
         self.assertIs(self.queue_of([a, b], [qa, loose], a), qa)
@@ -1791,6 +2502,649 @@ class Gui(unittest.TestCase):
         self.assertIsNone(self.queue_of([a, b], [loose], a))
         self.assertIsNone(self.queue_of([a, b], [loose], b))
         self.assertIs(self.queue_of([a], [loose], a), loose)
+
+    def test_print_server_queues_bind_by_uri(self):
+        s = {"host": "192.168.88.7", "port": 631, "model": MODEL,
+             "queue": "RICOH_SP_112SU_DDST",
+             "local": "Ricoh_SP_112SU_on_192_168_88_7"}
+        mine = self.queue(s["local"], "ricohnet://192.168.88.7:631/printers/"
+                                      "RICOH_SP_112SU_DDST")
+        by_hand = self.queue("hand", "ipp://192.168.88.7/printers/"
+                                     "ricoh_sp_112su_ddst")
+        elsewhere = self.queue("other", "ipp://192.168.88.8:631/printers/"
+                                        "RICOH_SP_112SU_DDST")
+        qa = self.queue("qa", "ricohsp://RICOH/SP%20112SU?serial=A")
+        # Its serial (from the printer's info) never binds a USB queue.
+        server = {"remote": s, "connected": True, "serial": "A"}
+        self.assertIs(self.queue_of([server], [qa, by_hand, mine], server),
+                      mine)
+        self.assertIs(self.queue_of([server], [qa, by_hand], server), by_hand)
+        self.assertIsNone(self.queue_of([server], [qa, elsewhere], server))
+        # A network queue never stands in for a printer on USB (it was
+        # bound to the one printer without a queue of its own).
+        usb = {"serial": "B", "connected": True}
+        driverless = self.queue("RICOH_SP_112SU_DDST_pine",
+                                "implicitclass://RICOH_SP_112SU_DDST_pine/")
+        for q in (mine, elsewhere, driverless):
+            self.assertIsNone(self.queue_of([usb], [q], usb), q.uri)
+        # Nor does the print server's printer count as one without a queue.
+        loose = self.queue("usb", "usb://RICOH/SP%20112SU")
+        self.assertIs(self.queue_of([usb, server], [loose, mine], usb), loose)
+
+    def test_print_server_entries(self):
+        app = self.app
+        a = {"host": "H", "port": 631, "queue": "Q", "model": MODEL}
+        b = dict(a, port=8631)  # another server on that machine
+        c = dict(a, queue="Annex")
+        self.assertNotEqual(app.entry_key({"remote": a}),
+                            app.entry_key({"remote": b}))
+        self.assertEqual(app.entry_key({"remote": a}), app.entry_key(
+            {"remote": dict(a, host="h", queue="q")}))  # CUPS ignores case
+        self.assertEqual(app.server_label(a, [a, b]),
+                         "Ricoh SP 112SU on H (print server)")
+        self.assertEqual(app.server_label(a, [a, b, c]),
+                         "Ricoh SP 112SU on H (print server, queue Q)")
+
+    def test_queue_status(self):
+        status, q = self.app.queue_status, self.queue
+        uri = "ricohnet://h/printers/Q"
+        self.assertEqual(status(q("x", uri, state=4, reasons=[
+            "cups-waiting-for-job-completed", "cups-ipp-missing-job-uuid"])),
+            ("busy", "Printing",
+             ["Waiting for the print server to finish the job"]))
+        self.assertEqual(status(q("x", uri, state=4, state_message="Out of "
+                                  "paper", reasons=["toner-low-report",
+                                                    "media-empty-error"])),
+                         ("error", "Out of paper", ["Toner low"]))
+        self.assertEqual(status(q("x", uri, state=5, reasons=["paused"])),
+                         ("warning", "Print queue paused", []))
+        self.assertEqual(status(q("x", uri, accepting=False)),
+                         ("warning", "Not accepting jobs", []))
+        self.assertEqual(status(q("x", uri, reasons=[
+            "com.ricoh-flip-stack-report"])), (
+            "info", "Turn the printed stack over, then press Start", []))
+        self.assertEqual(status(q("x", uri)),
+                         ("info", "Print queue ready", []))
+        self.assertEqual(self.app.SEVERITY_COLORS["service"], "#c62828")
+
+
+@unittest.skipUnless(os.path.exists(FAKE_TOOL), "make fake first")
+class Monitor(unittest.TestCase):
+    """The monitor window with a print server (offscreen Qt): a fake
+    status service with the fake tool's JSON; remote.py's queue functions,
+    CUPS and the dialogs mocked (nothing real is changed or contacted)."""
+
+    SERVER = {"host": "192.168.88.7", "port": 631, "model": MODEL,
+              "queue": "RICOH_SP_112SU_DDST",
+              "local": "Ricoh_SP_112SU_on_192_168_88_7"}
+    URI = "ricohnet://192.168.88.7:631/printers/RICOH_SP_112SU_DDST"
+    LABEL = "Ricoh SP 112SU on 192.168.88.7 (print server)"
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        cls.app = _gui_app()
+        if cls.app is None:
+            raise unittest.SkipTest("PySide6 not available")
+        from PySide6.QtWidgets import QApplication
+        cls.qapp = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        t = tmp.name
+        self.conf = os.path.join(t, "conf.ini")
+        app, test = self.app, self
+        self.usb = []      # what list_printers finds
+        self.qs = []       # the local CUPS queues
+        self.answers = {}  # StatusService method -> value, exception or fn
+        self.calls = []    # (method, host, args...) it was asked
+        self.listed = 0    # times CUPS was asked for its queues
+
+        def queues():
+            self.listed += 1
+            return list(self.qs)
+
+        class Service:
+            def __init__(self, host, port=6631):
+                self.host = host
+
+            def __getattr__(self, name):
+                def call(*args, **kw):
+                    test.calls.append((name, self.host) + args +
+                                      tuple(kw.values()))
+                    a = test.answers.get(name)
+                    if isinstance(a, Exception):
+                        raise a
+                    return a(*args, **kw) if callable(a) else a
+                return call
+
+        def unexpected(*a, **kw):
+            raise AssertionError("not expected here: %r" % (a,))
+        self.find = mock.Mock(side_effect=unexpected)
+        self.create = mock.Mock(side_effect=unexpected)
+        self.remove = mock.Mock(side_effect=unexpected)
+        self.pin = mock.Mock(side_effect=unexpected)
+        self.warnings = []
+        env = {"RICOH_MONITOR_CONFIG": self.conf,
+               "RICOH_SP1XX_TOOL": FAKE_TOOL,
+               "FAKEUSB_STATE": os.path.join(t, "state"),
+               "FAKEUSB_LOG": os.path.join(t, "log"),
+               "RICOH_SCANIMAGE": os.path.join(t, "no-scanimage")}
+        for patch in (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(app.remote, "StatusService", Service),
+                mock.patch.object(app.remote, "find_queues", self.find),
+                mock.patch.object(app.remote, "create_queue", self.create),
+                mock.patch.object(app.remote, "remove_queue", self.remove),
+                mock.patch.object(app.PinDialog, "ask", self.pin),
+                mock.patch.object(app.device, "list_printers",
+                                  lambda: list(self.usb)),
+                mock.patch.object(app.cupsq, "available", lambda: True),
+                mock.patch.object(app.cupsq, "queues", queues),
+                mock.patch.object(app.cupsq, "jobs", lambda *a, **kw: []),
+                mock.patch.object(app.cupsq, "ppd_choices", lambda q: {}),
+                mock.patch.object(app.cupsq, "user_defaults", lambda q: {}),
+                mock.patch.object(app.QMessageBox, "warning",
+                                  lambda parent, title, text:
+                                  self.warnings.append(text)),
+                mock.patch.object(app.QMessageBox, "information",
+                                  lambda parent, title, text:
+                                  self.warnings.append(text))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("SANE_NET_HOSTS", None)  # patch.dict puts it back
+        self.win = None
+
+    def tearDown(self):
+        from PySide6.QtCore import QThreadPool
+        QThreadPool.globalInstance().waitForDone(10000)
+        if self.win is not None:
+            self.win.quitting_now()
+            self.win.deleteLater()
+        self.qapp.processEvents()
+
+    def wait(self, cond, timeout=20):
+        end = time.monotonic() + timeout
+        while not cond():
+            if time.monotonic() > end:
+                self.fail("timed out; the window says: %s / %s" % (
+                    self.win.banner.title.text(),
+                    self.win.banner.detail.text()) if self.win else "")
+            self.qapp.processEvents()
+            time.sleep(0.005)
+
+    def tool(self, *args):
+        r = subprocess.run([FAKE_TOOL, "--json", *args], capture_output=True,
+                           text=True, env=os.environ)
+        return json.loads(r.stdout)
+
+    def queue(self, name=SERVER["local"], uri=URI, **kw):
+        return self.app.cupsq.Queue(name=name, uri=uri, make_model=MODEL,
+                                    uses_new_driver=True, **kw)
+
+    def configure(self, *servers):
+        prefs = self.app.scanpanel.settings()
+        prefs.setValue("servers/list", json.dumps(list(servers)))
+        prefs.sync()
+
+    def serve(self, busy=None):
+        """The status service, answering with the fake tool's readings."""
+        cmds = {"settings": "get"}
+        self.answers.update(
+            hello={"service": "ricoh-sp1xx", "api": 1, "writes": True,
+                   "writes_note": ""},
+            state=lambda: {"busy": busy, "status": self.tool("status"),
+                           "age": 0.5, "writes": True},
+            read=lambda kind, fresh=False: self.tool(cmds.get(kind, kind)))
+
+    def window(self):
+        self.win = win = self.app.MainWindow()
+        win.timer.stop()  # the tests poll by hand
+        # Discovered (Refresh is disabled until then), the status shown.
+        self.wait(lambda: self.listed and win.refresh_btn.isEnabled() and
+                  win.banner.title.text() not in ("—", "Reading printer "
+                                                  "status…"))
+        return win
+
+    def asked(self, name):
+        return [c for c in self.calls if c[0] == name]
+
+    def settle(self):
+        """Every worker done and its answer handled (some start another)."""
+        from PySide6.QtCore import QThreadPool
+        for _ in range(4):
+            QThreadPool.globalInstance().waitForDone(10000)
+            self.qapp.processEvents()
+
+    def held(self, name):
+        """The service's `name` answers once the returned event is set."""
+        gate, answer = threading.Event(), self.answers[name]
+        self.addCleanup(gate.set)
+
+        def call(*args, **kw):
+            gate.wait(10)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer(*args, **kw) if callable(answer) else answer
+        self.answers[name] = call
+        return gate
+
+    def test_print_server_dialog(self):
+        app = self.app
+        found = [dict(self.SERVER, queue=q, uri="ipp://x") for q in
+                 ("Annex", "RICOH_SP_112SU_DDST")]
+        for s in found:
+            s.pop("local")
+        self.find.side_effect = None
+        self.find.return_value = found
+
+        def create(server, taken=()):  # what lpadmin would do
+            self.qs.append(self.queue(uri=app.remote.printer_uri(
+                server["host"], server["port"], server["queue"], "ricohnet")))
+            return self.SERVER["local"]
+        self.create.side_effect = create
+        self.serve()
+        win = self.window()
+        self.assertEqual(win.printers, [])
+        dlg = app.ServerDialog(win)
+        dlg.show()
+        self.assertEqual(dlg.address.text(), "")
+        self.assertFalse(dlg.remove_btn.isEnabled())
+        dlg.address.setText("192.168.88.7")
+        with mock.patch.object(app.QInputDialog, "getItem",
+                               return_value=("RICOH_SP_112SU_DDST (Ricoh SP "
+                                             "112SU)", True)) as pick:
+            dlg.connect_btn.click()
+            self.wait(lambda: not dlg.isVisible())
+        self.find.assert_called_once_with("192.168.88.7")
+        self.assertEqual(pick.call_args[0][3], [
+            "Annex (Ricoh SP 112SU)", "RICOH_SP_112SU_DDST (Ricoh SP 112SU)"])
+        self.create.assert_called_once_with(found[1], taken=[])
+        self.assertEqual(app.load_servers(app.scanpanel.settings()),
+                         [self.SERVER])
+        # Added: selected, bound to its queue, its scanner through saned.
+        self.wait(lambda: win.selector.currentText() == self.LABEL)
+        self.assertEqual(win.current_queue().name, self.SERVER["local"])
+        self.assertEqual(win.scan_panel.net_hosts, ["192.168.88.7"])
+        self.assertIn(self.SERVER["local"], win.statusBar().currentMessage())
+        dlg.deleteLater()
+
+        # Remove: asks, removes the queue it made, forgets the server.
+        dlg = app.ServerDialog(win)
+        dlg.show()
+        self.assertEqual(dlg.address.text(), "192.168.88.7")
+        self.assertEqual(dlg.list.currentRow(), 0)
+        self.assertIn(self.LABEL, dlg.list.item(0).text())
+        self.remove.side_effect = lambda name: self.qs.clear()
+        with mock.patch.object(app.QMessageBox, "question",
+                               return_value=app.QMessageBox.No) as ask:
+            dlg.remove_btn.click()
+        self.assertIn(self.SERVER["local"], ask.call_args[0][2])
+        self.remove.assert_not_called()
+        with mock.patch.object(app.QMessageBox, "question",
+                               return_value=app.QMessageBox.Yes):
+            dlg.remove_btn.click()
+            self.wait(lambda: dlg.result.text().startswith("Removed"))
+        self.remove.assert_called_once_with(self.SERVER["local"])
+        self.assertEqual(app.load_servers(app.scanpanel.settings()), [])
+        self.assertEqual(dlg.list.count(), 0)
+        self.wait(lambda: win.printers == [])
+
+        # A failure is shown in the dialog, which stays open.
+        self.find.side_effect = app.remote.RemoteError(
+            "Cannot connect to the print server at nowhere:631. Is it on "
+            "and on this network?")
+        dlg.address.setText("nowhere")
+        dlg.connect_btn.click()
+        self.wait(lambda: dlg.connect_btn.isEnabled())
+        self.assertIn("Cannot connect", dlg.result.text())
+        self.assertTrue(dlg.isVisible())
+        self.create.assert_called_once()
+        dlg.close()
+        dlg.deleteLater()
+
+    def test_print_servers_printer(self):
+        app = self.app
+        self.configure(self.SERVER)
+        self.qs = [self.queue()]
+        self.serve(busy="printing")
+        win = self.window()
+        self.assertEqual(win.selector.currentText(), self.LABEL)
+        p = win.current()
+        self.assertNotIn("bus", p)  # the Scan tab matches those
+        self.assertEqual(win.current_queue().name, self.SERVER["local"])
+        self.assertEqual(win.queue_name.text(), self.SERVER["local"])
+        self.assertEqual(win.banner.title.text(), "Ready")
+        self.assertEqual(win.banner.detail.text(),
+                         "The print server is printing.\nThrough the print "
+                         "server at 192.168.88.7")
+        self.assertEqual((win.counter_total.text(), win.toner.bar.value()),
+                         ("1337", 35))
+        self.assertEqual(win.scan_panel.server_busy("192.168.88.7"),
+                         "printing")
+        win.tabs.setCurrentIndex(1)
+        self.wait(lambda: win.joblog_table.rowCount() == 2)
+        self.assertEqual(win.joblog_table.item(0, 2).text(), "testpage.pdf")
+        win.tabs.setCurrentIndex(4)
+
+        def rows(form):
+            role = form.ItemRole
+            return [tuple(form.itemAt(i, r).widget().text()
+                          for r in (role.LabelRole, role.FieldRole))
+                    for i in range(form.rowCount())]
+        self.wait(lambda: win.counters_form.rowCount() > 0)
+        info = rows(win.info_form)
+        self.assertEqual(info[:3], [("Print server:", "192.168.88.7"),
+                                    ("Queue there:", "RICOH_SP_112SU_DDST"),
+                                    ("Printer here:", self.SERVER["local"])])
+        self.assertIn(("Serial number:", "X000T000000"), info)
+        self.assertIn(("Print total:", "1337"), rows(win.counters_form))
+        self.assertEqual(p["serial"], "X000T000000")
+        reads = [c[2] for c in self.asked("read")]
+        self.assertEqual(sorted(reads), ["counters", "info", "joblog"])
+        # Polled again: still the print server's printer, still no USB.
+        win.discover()
+        self.wait(lambda: len(self.asked("state")) >= 2)
+        self.assertEqual(win.selector.currentText(), self.LABEL)
+        # Quitting does not wait for a print server's answer.
+        with mock.patch.object(app.remote, "abort") as abort:
+            win.quitting_now()
+        abort.assert_called_once_with()
+
+    def test_print_server_without_the_status_service(self):
+        app = self.app
+        self.configure(self.SERVER)
+        self.qs = [self.queue(state=4, reasons=["media-empty-error"],
+                              marker_levels=[40])]
+        note = app.remote.NO_SERVICE % ("192.168.88.7", 6631)
+        self.answers["state"] = app.remote.Unavailable(note)
+        win = self.window()
+        self.assertEqual(win.banner.title.text(), "Out of paper")
+        self.assertEqual(win.banner.detail.text(), note)
+        self.assertEqual(win.toner.bar.value(), 40)
+        # Asked again once a minute, or at once with Refresh.
+        win.refresh_status()
+        win.tabs.setCurrentIndex(4)
+        self.assertIn("server-setup.sh", win.info_form.itemAt(
+            3, win.info_form.ItemRole.SpanningRole).widget().text())
+        self.assertEqual(len(self.asked("state")), 1)
+        win.missing["192.168.88.7"] = (note, time.monotonic() - 61)
+        win.refresh_status()
+        self.wait(lambda: len(self.asked("state")) == 2)
+        self.serve()
+        win.refresh_btn.click()
+        self.wait(lambda: win.banner.title.text() == "Ready")
+        self.assertEqual(len(self.asked("state")), 3)
+        # Before a scan there: the local queue sends it a job.
+        self.answers["state"] = app.remote.Unavailable(note)
+        self.assertEqual(win.scan_panel.server_busy("192.168.88.7"),
+                         "printing")
+
+    def test_settings_and_reports_need_the_pin(self):
+        app = self.app
+        self.configure(self.SERVER)
+        self.qs = [self.queue()]
+        self.serve()
+        sent = []
+
+        def change(values, pin):
+            if pin != "4711":
+                raise app.remote.Refused("pin_wrong", "Wrong PIN.")
+            sent.append(values)
+            return {"ok": True}
+        self.answers["set"] = change
+        self.answers["report"] = lambda kind, pin: {"ok": True}
+        self.pin.side_effect = [("1234", True), ("4711", True)]
+        win = self.window()
+        shown = []
+
+        def run(dlg):
+            """ConfigDialog.exec: change a setting, press OK, wait."""
+            shown.append(dlg.windowTitle())
+            dlg.show()
+            dlg.widgets["low_humidity"][1].setChecked(True)
+            dlg.ok_clicked.emit()
+            self.wait(lambda: not dlg.isVisible() or dlg.buttons.isEnabled())
+            dlg.close()
+            return 0
+        with mock.patch.object(app.ConfigDialog, "exec", run):
+            win.open_config()
+            self.wait(lambda: shown)
+            self.wait(lambda: sent)
+        self.assertEqual(shown, ["Printer Configuration (print server)"])
+        self.assertEqual(self.asked("read")[-2:], [
+            ("read", "192.168.88.7", "schema", True),
+            ("read", "192.168.88.7", "settings", True)])
+        # A wrong PIN: asked again (not sent again by itself), then kept.
+        self.assertEqual([c[3:] for c in self.asked("set")],
+                         [("1234",), ("4711",)])
+        self.assertEqual([c[0][2] for c in self.pin.call_args_list],
+                         [None, "Wrong PIN."])
+        self.assertEqual(sent, [{"low_humidity": 1}])
+        self.assertEqual(win._pins(), {"192.168.88.7": "4711"})
+        # Remembered: not asked; a refusal is shown, never retried.
+        self.answers["set"] = app.remote.Refused(
+            "pin_locked", "Too many wrong PINs: try again in 5 minutes.")
+        with mock.patch.object(app.ConfigDialog, "exec", run):
+            win.open_config()
+            self.wait(lambda: self.warnings)
+        self.assertEqual(self.warnings,
+                         ["Too many wrong PINs: try again in 5 minutes."])
+        self.assertEqual(len(self.asked("set")), 3)
+        self.assertEqual(self.asked("set")[-1][3], "4711")
+        self.assertEqual(self.pin.call_count, 2)
+        # Only this user may read the settings file with the PIN in it.
+        self.assertEqual(os.stat(self.conf).st_mode & 0o777, 0o600)
+        # Print (List / Test): once, however often it is clicked meanwhile.
+        gate = self.held("report")
+        win.report_btn.click()
+        win.report_btn.click()
+        win.print_report()
+        self.wait(lambda: self.asked("report"))
+        gate.set()
+        self.wait(lambda: "sent to the printer" in
+                  win.statusBar().currentMessage())
+        self.settle()
+        self.assertEqual(self.asked("report"),
+                         [("report", "192.168.88.7", "test", "4711")])
+        self.assertTrue(win.report_btn.isEnabled())
+        # A remembered PIN the server finds wrong is forgotten, and asked
+        # for; "Remember" unchecked: kept for this once only.
+        self.answers["report"] = lambda kind, pin: change({}, pin)
+        win._set_pin("192.168.88.7", "4710")
+        self.pin.side_effect = [("4711", False)]
+        win.print_report()
+        self.wait(lambda: win.report_btn.isEnabled())
+        self.settle()
+        self.assertEqual([c[3] for c in self.asked("report")[1:]],
+                         ["4710", "4711"])
+        self.assertEqual(self.pin.call_args[0][2], "Wrong PIN.")
+        self.assertEqual(win._pins(), {})
+        # Cancelled: nothing is sent.
+        self.pin.side_effect = None
+        self.pin.return_value = None
+        asks = self.pin.call_count
+        win.print_report()
+        self.wait(lambda: win.report_btn.isEnabled())
+        self.settle()
+        self.assertEqual(self.pin.call_count, asks + 1)
+        self.assertEqual(len(self.asked("report")), 3)
+        # No PIN to ask for: changes are off there, or no service.
+        note = "Changes need a PIN: run server-setup.sh --pin on the server."
+        self.answers["hello"] = {"service": "ricoh-sp1xx", "api": 1,
+                                 "writes": False, "writes_note": note}
+        win.print_report()
+        self.wait(lambda: win.report_btn.isEnabled())
+        self.assertEqual(self.warnings[-1], note)
+        missing = app.remote.NO_SERVICE % ("192.168.88.7", 6631)
+        win.missing["192.168.88.7"] = (missing, time.monotonic())
+        hellos = len(self.asked("hello"))
+        win.print_report()
+        self.assertEqual(self.warnings[-1], missing)
+        self.settle()
+        self.assertEqual((self.pin.call_count, len(self.asked("report")),
+                          len(self.asked("hello"))), (asks + 1, 3, hellos))
+        # A removed server's PIN is forgotten.
+        win._set_pin("192.168.88.7", "4711")
+        win.forget_server(self.SERVER)
+        self.assertEqual(win._pins(), {})
+
+    def test_usb_printer_next_to_a_print_server(self):
+        self.usb = self.tool("list")["printers"]
+        # A queue made by hand to the print server: not the USB printer's.
+        self.qs = [self.queue("hand", "ipp://192.168.88.7/printers/"
+                                      "RICOH_SP_112SU_DDST")]
+        self.serve()
+        win = self.window()
+        self.assertEqual([win.selector.itemText(i)
+                          for i in range(win.selector.count())],
+                         ["RICOH SP 112SU  (serial X000T000000)", self.LABEL])
+        self.assertIsNone(win.current_queue())
+        self.assertEqual(win.banner.title.text(), "Ready")
+        win.tabs.setCurrentIndex(4)  # counters for USB too
+        self.wait(lambda: win.counters_form.rowCount() > 0)
+        self.assertEqual(win.counters_form.itemAt(
+            0, win.counters_form.ItemRole.FieldRole).widget().text(), "1337")
+        self.assertEqual(self.calls, [])
+        win.selector.setCurrentIndex(1)
+        self.assertEqual(win.current_queue().name, "hand")
+        self.wait(lambda: self.asked("read"))  # the tab is shown
+        # The selection survives rediscovery, by host and queue.
+        self.usb = []
+        win.discover()
+        self.wait(lambda: win.selector.count() == 1)
+        self.assertEqual(win.selector.currentText(), self.LABEL)
+
+    def test_two_queues_on_one_print_server(self):
+        # A local queue each: with one name, lpadmin would point the first
+        # at the second, and Remove would take the other's away.
+        app = self.app
+        found = [dict(self.SERVER, queue=q, uri="ipp://x") for q in
+                 ("Annex", "RICOH_SP_112SU_DDST")]
+        for s in found:
+            s.pop("local")
+        self.find.side_effect = None
+        self.find.return_value = found
+
+        def create(server, taken=()):  # what lpadmin would do
+            name = app.remote.local_queue_name(server, taken)
+            self.qs = [q for q in self.qs if q.name != name] + [self.queue(
+                name, app.remote.printer_uri(server["host"], server["port"],
+                                             server["queue"], "ricohnet"))]
+            return name
+        self.create.side_effect = create
+        self.usb = self.tool("list")["printers"]
+        self.serve()
+        win = self.window()
+        for i, pick in enumerate(("RICOH_SP_112SU_DDST", "Annex"), 1):
+            dlg = app.ServerDialog(win)
+            dlg.show()
+            dlg.address.setText("192.168.88.7")
+            with mock.patch.object(app.QInputDialog, "getItem",
+                                   return_value=(pick + " (Ricoh SP 112SU)",
+                                                 True)):
+                dlg.connect_btn.click()
+                self.wait(lambda: not dlg.isVisible())
+            dlg.deleteLater()
+            # Selected, next to the USB printer.
+            self.wait(lambda: win.selector.count() == i + 1 and
+                      win.selector.currentIndex() == i)
+        names = [s["local"] for s in app.load_servers(app.scanpanel.settings())]
+        self.assertEqual(names, [self.SERVER["local"],
+                                 self.SERVER["local"] + "_Annex"])
+        self.assertEqual([win.selector.itemText(i) for i in (1, 2)], [
+            self.LABEL[:-1] + ", queue RICOH_SP_112SU_DDST)",
+            self.LABEL[:-1] + ", queue Annex)"])
+        self.assertEqual(win.current_queue().name, names[1])
+        win.selector.setCurrentIndex(1)
+        self.assertEqual(win.current_queue().name, names[0])
+        # Removing the first removes only its queue.
+        self.remove.side_effect = lambda name: setattr(
+            self, "qs", [q for q in self.qs if q.name != name])
+        dlg = app.ServerDialog(win)
+        dlg.show()
+        self.assertEqual(dlg.list.currentRow(), 0)
+        with mock.patch.object(app.QMessageBox, "question",
+                               return_value=app.QMessageBox.Yes):
+            dlg.remove_btn.click()
+            self.wait(lambda: dlg.result.text().startswith("Removed"))
+        self.remove.assert_called_once_with(names[0])
+        self.wait(lambda: win.selector.count() == 2)
+        self.assertEqual(win.selector.itemText(1), self.LABEL)
+        win.selector.setCurrentIndex(1)
+        self.assertEqual(win.current_queue().name, names[1])
+        dlg.close()
+        dlg.deleteLater()
+
+    def test_status_answers_follow_the_selection(self):
+        # Shown only while that server's printer is selected; one request
+        # at a time, however often the selection changes meanwhile.
+        self.usb = self.tool("list")["printers"]
+        self.configure(self.SERVER)
+        self.qs = [self.queue()]
+        self.serve(busy="printing")
+        state = self.answers["state"]
+        self.answers["state"] = self.app.remote.Unavailable("No service.")
+        gate = self.held("state")
+        win = self.window()
+        for i in (1, 0, 1, 0):
+            win.selector.setCurrentIndex(i)
+        self.wait(lambda: win.banner.title.text() == "Ready")  # USB's
+        gate.set()
+        self.settle()
+        self.assertEqual(len(self.asked("state")), 1)
+        self.assertEqual(win.selector.currentIndex(), 0)
+        self.assertEqual(win.banner.title.text(), "Ready")
+        self.assertNotIn("service", win.banner.detail.text())
+        self.assertEqual(win.missing, {})
+        self.answers["state"] = state
+        win.selector.setCurrentIndex(1)
+        self.wait(lambda: "The print server is printing" in
+                  win.banner.detail.text())
+        self.assertEqual(len(self.asked("state")), 2)
+        # The info of the printer selected before is not shown.
+        gate = self.held("read")
+        win.tabs.setCurrentIndex(4)
+        self.wait(lambda: self.asked("read"))
+        win.selector.setCurrentIndex(0)
+        self.wait(lambda: win.counters_form.rowCount() > 0)  # USB's
+        gate.set()
+        self.settle()
+        self.assertEqual(win.printers[1]["serial"], "")
+        self.assertNotIn("192.168.88.7", win.server_info)
+        self.assertEqual(win.info_form.itemAt(
+            0, win.info_form.ItemRole.LabelRole).widget().text(),
+            "Vendor:")
+        # Before a scan there, the print server is asked: not polled while
+        # the USB printer is selected.
+        self.assertEqual(win.scan_panel.server_busy("192.168.88.7"),
+                         "printing")
+        self.serve()  # the job has ended
+        self.assertIsNone(win.scan_panel.server_busy("[192.168.88.7]"))
+
+    def test_refusals_and_errors(self):
+        app = self.app
+        self.configure({k: v for k, v in self.SERVER.items()
+                        if k != "model"})  # edited by hand
+        self.qs = [self.queue(state=4, reasons=["media-empty-error"])]
+        why = "This print server does not serve your network (allow= …)."
+        self.answers["state"] = app.remote.Refused("forbidden_network", why)
+        win = self.window()
+        self.assertEqual(win.selector.currentText(),
+                         "Ricoh SP 1xx on 192.168.88.7 (print server)")
+        # It answered: the local queue's state, and asked again next time.
+        self.assertEqual(win.banner.title.text(), "Out of paper")
+        self.assertEqual(win.banner.detail.text(), why)
+        self.settle()
+        err = app.remote.RemoteError("No route to the print server at "
+                                     "192.168.88.7:6631.")
+        self.answers["state"] = err
+        win.refresh_status()
+        self.wait(lambda: win.banner.title.text() ==
+                  "Cannot reach the print server")
+        self.assertEqual(win.banner.detail.text(), str(err))
+        self.assertEqual(len(self.asked("state")), 2)
 
 
 @unittest.skipUnless(shutil.which("cupsfilter") and shutil.which("gs"),
