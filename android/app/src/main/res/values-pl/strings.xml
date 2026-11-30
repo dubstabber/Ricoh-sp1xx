@@ -1,0 +1,318 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Drukarka SP 1xx</string>
+    <string name="no_printer_connected">Nie podłączono drukarki</string>
+    <string name="no_printer_connected_detail">Podłącz drukarkę do tego urządzenia kablem lub adapterem USB OTG i włącz ją albo drukuj przez serwer wydruku (opcja „Serwer wydruku…” poniżej).</string>
+    <string name="allow_printer_access">Zezwól na dostęp do drukarki</string>
+    <string name="allow_printer_access_detail">Android zapyta, czy ta aplikacja może używać drukarki. Zaznacz „Używaj domyślnie”, aby uniknąć ponownego pytania.</string>
+    <string name="no_printer_access">Brak dostępu do drukarki</string>
+    <string name="no_printer_access_detail">Android nie zezwolił aplikacji na używanie drukarki. Dotknij „Ponów” albo odłącz i ponownie podłącz drukarkę, a następnie zezwól na dostęp.</string>
+    <string name="retry">Ponów</string>
+    <string name="scanning">Skanowanie…</string>
+    <string name="connecting">Łączenie…</string>
+    <string name="cannot_open_printer">Nie można otworzyć drukarki</string>
+    <string name="printer_disconnected">Drukarka została odłączona</string>
+    <string name="printer_disconnected_detail">Podłącz drukarkę ponownie, aby zobaczyć jej stan.</string>
+    <string name="print_server_address">Serwer wydruku: %1$s</string>
+    <string name="print_server_action">Serwer wydruku…</string>
+    <string name="cannot_read_printer_status">Nie można odczytać stanu drukarki</string>
+    <string name="refresh">Odśwież</string>
+    <string name="printer_model_serial">%1$s  ·  numer seryjny %2$s</string>
+    <string name="cannot_read_job_log">Nie można odczytać dziennika zadań: %1$s</string>
+    <string name="no_jobs_recorded">Brak zapisanych zadań.</string>
+    <string name="no_name">(bez nazwy)</string>
+    <string name="job_log_entry">%1$s · %2$s\n%3$s · %4$s</string>
+    <plurals name="page_count">
+        <item quantity="one">%d strona</item>
+        <item quantity="few">%d strony</item>
+        <item quantity="many">%d stron</item>
+        <item quantity="other">%d strony</item>
+    </plurals>
+    <string name="model_print_server">%1$s (serwer wydruku)</string>
+    <string name="scanner_in_use">Skaner jest używany.</string>
+    <string name="live_status_error">Bieżący stan: %1$s</string>
+    <string name="toner_percent_and_text">%1$d %% · %2$s</string>
+    <string name="unknown">nieznany</string>
+    <string name="updated_at">Zaktualizowano %1$s</string>
+    <string name="cannot_reach_print_server">Nie można połączyć się z serwerem wydruku</string>
+    <plurals name="server_job_count">
+        <item quantity="one">%d zadanie na serwerze</item>
+        <item quantity="few">%d zadania na serwerze</item>
+        <item quantity="many">%d zadań na serwerze</item>
+        <item quantity="other">%d zadania na serwerze</item>
+    </plurals>
+    <string name="through_print_server">Przez serwer wydruku %1$s</string>
+    <string name="connecting_to_print_server">Łączenie z serwerem wydruku…</string>
+    <string name="print_server">Serwer wydruku</string>
+    <string name="printer_queue">Kolejka drukarki</string>
+    <string name="driver">Sterownik</string>
+    <string name="reading">Odczytywanie…</string>
+    <string name="total_pages">%1$d stron</string>
+    <string name="server_dialog_intro">Drukuj przez komputer lub telefon, do którego podłączono drukarkę i który ją udostępnia (server-setup.sh ze sterownika dla Linuksa). Wpisz jego adres, na przykład 192.168.88.7. Aplikacja przygotuje każde zadanie ze wszystkimi ustawieniami, tak jak przy połączeniu USB, i wyśle je do serwera.</string>
+    <string name="connect">Połącz</string>
+    <string name="cancel">Anuluj</string>
+    <string name="remove">Usuń</string>
+    <string name="which_printer">Która drukarka?</string>
+    <string name="printer_settings_action">Ustawienia drukarki…</string>
+    <string name="toner">Toner</string>
+    <string name="paper_tray_setting">Papier (ustawienie kasety)</string>
+    <string name="page_counter">Licznik stron</string>
+    <string name="printer_information">Informacje o drukarce</string>
+    <string name="counters">Liczniki</string>
+    <string name="job_log_stored">Dziennik zadań (zapisany w drukarce)</string>
+    <string name="two_sided_next">Druk dwustronny będzie dostępny wkrótce.</string>
+    <string name="looking_for_printer">Wyszukiwanie drukarki…</string>
+
+    <string name="reading_printer_settings">Odczytywanie ustawień drukarki…</string>
+    <string name="printer_settings_server">Ustawienia drukarki (serwer wydruku)</string>
+    <string name="printer_settings">Ustawienia drukarki</string>
+    <string name="save">Zapisz</string>
+    <string name="close">Zamknij</string>
+    <string name="printer_not_connected">Drukarka nie jest podłączona.</string>
+    <string name="cannot_read_settings">Nie można odczytać ustawień: %1$s</string>
+    <string name="printer_pages">Strony drukarki</string>
+    <string name="print_test_page">Drukuj stronę testową</string>
+    <string name="print_configuration_page">Drukuj stronę konfiguracji</string>
+    <string name="changes_need_pin">Zmiany wymagają kodu PIN serwera wydruku: uruchom na nim server-setup.sh --pin.</string>
+    <string name="settings_read_only">Ustawienia tej drukarki można tutaj tylko odczytywać.</string>
+    <string name="server_changes_need_pin">Zmiany są wysyłane przez serwer wydruku i wymagają jego kodu PIN.</string>
+    <string name="unknown_value">Nieznana (%1$d)</string>
+    <string name="setting_not_reported">Drukarka nie zgłosiła tego ustawienia.</string>
+    <string name="invalid_setting_value">%1$s: tej wartości nie można użyć.</string>
+    <string name="nothing_changed">Nic nie zmieniono.</string>
+    <string name="saving">Zapisywanie…</string>
+    <plurals name="saved_settings">
+        <item quantity="one">Zapisano (%d ustawienie).</item>
+        <item quantity="few">Zapisano (%d ustawienia).</item>
+        <item quantity="many">Zapisano (%d ustawień).</item>
+        <item quantity="other">Zapisano (%d ustawienia).</item>
+    </plurals>
+    <string name="sending">Wysyłanie…</string>
+    <string name="report_sent">%1$s: wysłano do drukarki.</string>
+    <string name="change_not_confirmed">Drukarka nie potwierdziła zmiany.</string>
+    <string name="wrong_pin">Nieprawidłowy PIN.</string>
+    <string name="remember_device">Zapamiętaj na tym urządzeniu</string>
+    <string name="server_pin_explanation">PIN serwera wydruku (ustawiony na nim za pomocą server-setup.sh --pin).</string>
+    <string name="wait_for_job_or_scan">Poczekaj na zakończenie zadania drukowania lub skanowania.</string>
+    <string name="printer_route_changed">Drukarka została podłączona lub odłączona: zamknij to okno i otwórz je ponownie.</string>
+    <string name="no_print_server_setup">Nie skonfigurowano serwera wydruku.</string>
+
+    <string name="print">Drukuj</string>
+    <string name="print_intro">Udostępnij aplikacji Drukarka SP 1xx plik PDF, zdjęcia lub plik tekstowy albo wybierz je tutaj. Możesz też wydrukować stronę testową.</string>
+    <string name="choose_file">Wybierz plik…</string>
+    <string name="all_pages_hint">Wszystkie (lub np. 1-3, 5)</string>
+    <string name="all_pages_keyword">wszystkie</string>
+    <string name="pages">Strony</string>
+    <string name="scale">Skala</string>
+    <string name="orientation">Orientacja</string>
+    <string name="bold_text">Pogrubienie tekstu</string>
+    <string name="size">Rozmiar</string>
+    <string name="margins">Marginesy</string>
+    <string name="font">Czcionka</string>
+    <string name="text_size">Rozmiar tekstu</string>
+    <string name="file_header">Nazwa pliku i numery stron u góry</string>
+    <string name="last_page_first">Od ostatniej strony</string>
+    <string name="preview_first_page">Podgląd pierwszej strony do wydrukowania</string>
+    <string name="paper_size">Rozmiar papieru</string>
+    <string name="quality">Jakość</string>
+    <string name="halftone">Półtony</string>
+    <string name="paper_type">Rodzaj papieru</string>
+    <string name="copies">Kopie</string>
+    <string name="toner_save">Oszczędzanie tonera</string>
+    <string name="stop_now">Zatrzymaj teraz</string>
+    <string name="stopping">Zatrzymywanie…</string>
+    <string name="cancelling">Anulowanie…</string>
+    <string name="starting">Rozpoczynanie…</string>
+    <string name="preparing_page">Przygotowywanie strony %1$d z %2$d…</string>
+    <string name="preparing_copies">Przygotowywanie kopii i stron odwrotnych…</string>
+    <string name="sending_to_server">Wysyłanie do serwera wydruku… (%1$d z %2$d KB)</string>
+    <string name="on_print_server">Na serwerze wydruku</string>
+    <string name="stopping_sent">Zatrzymywanie… (wysłano %1$d KB)</string>
+    <string name="cancelling_after_page">Anulowanie po tej stronie… (wysłano %1$d KB). Dotknij „Zatrzymaj teraz”, aby przerwać natychmiast.</string>
+    <string name="preparing_sending_page">Przygotowywanie i wysyłanie strony %1$d z %2$d… (wysłano %3$d KB)</string>
+    <string name="finishing_sent">Kończenie… (wysłano %1$d KB)</string>
+    <string name="shared_text">Udostępniony tekst</string>
+    <string name="no_file_picker">To urządzenie nie ma selektora plików: zamiast tego udostępnij plik aplikacji Drukarka SP 1xx.</string>
+    <string name="opening">Otwieranie…</string>
+    <string name="cannot_open_document">Nie można otworzyć dokumentu: %1$s</string>
+    <string name="preparing_document_pages">%1$s: przygotowywanie stron…</string>
+    <string name="password_protected_name">Plik „%1$s” jest chroniony hasłem.</string>
+    <string name="password">Hasło</string>
+    <string name="show_password">Pokaż hasło</string>
+    <string name="password_needed">Wymagane hasło</string>
+    <string name="password_dialog_message">Plik „%1$s” jest chroniony. Wpisz hasło, aby go wydrukować.</string>
+    <string name="open">Otwórz</string>
+    <string name="not_opened_password">Nie otwarto: plik „%1$s” wymaga hasła.</string>
+    <string name="checking">Sprawdzanie…</string>
+    <string name="enter_password">Wpisz hasło.</string>
+    <string name="wrong_password_retry">Nieprawidłowe hasło. Spróbuj ponownie.</string>
+    <string name="pdf_settings">Ustawienia PDF</string>
+    <string name="photo_settings">Ustawienia zdjęć</string>
+    <string name="text_settings">Ustawienia tekstu</string>
+    <string name="document_has_no_pages">dokument nie zawiera stron</string>
+    <string name="cannot_prepare_pages">%1$s: nie można przygotować stron: %2$s</string>
+    <string name="ready_document">Gotowe: %1$s (%2$s)</string>
+    <string name="printing_all_pages">Drukowanie wszystkich stron.</string>
+    <string name="printing_selected_pages">Drukowanie stron %1$s.</string>
+    <string name="printing_selected_pages_reversed">Drukowanie stron %1$s od ostatniej.</string>
+    <string name="printing_all_pages_reversed">Drukowanie wszystkich stron od ostatniej.</string>
+    <string name="preview">Podgląd</string>
+    <string name="preview_page">Podgląd strony %1$d, która zostanie wydrukowana jako pierwsza</string>
+    <string name="android_test_page">Strona testowa Androida</string>
+    <string name="minimum_margin">Minimalny (4,6 mm)</string>
+    <string name="margin_mm">%1$d mm</string>
+    <string name="points">%1$d pkt</string>
+    <string name="page_range_invalid">„%1$s” nie jest stroną ani zakresem, np. 2-5.</string>
+    <string name="pages_numbered_from_one">Strony są numerowane od 1.</string>
+    <string name="document_page_limit">Ten dokument zawiera %1$s.</string>
+    <string name="page_range_order">„%1$s”: podaj najpierw niższy numer strony.</string>
+    <string name="no_pages_chosen">Nie wybrano stron.</string>
+
+    <string name="scan">Skanuj</string>
+    <string name="scan_instructions">Umieść stronę na szybie skanera zadrukowaną stroną w dół, wyrównaj do znacznika w rogu i zamknij pokrywę.</string>
+    <string name="grey">Skala szarości</string>
+    <string name="colour">Kolor</string>
+    <string name="mode">Tryb</string>
+    <string name="resolution">Rozdzielczość</string>
+    <string name="save_as">Zapisz jako</string>
+    <string name="share">Udostępnij</string>
+    <string name="starting_scanner">Uruchamianie skanera…</string>
+    <string name="scanning_percent">Skanowanie… %1$d %%</string>
+    <string name="share_scan">Udostępnij skan</string>
+    <string name="scan_saved">Zapisano w %1$s/SP 1xx Printer (%2$d × %3$d pikseli, %4$d dpi).</string>
+    <string name="folder_documents">Dokumenty</string>
+    <string name="folder_pictures">Obrazy</string>
+    <string name="cannot_create_file">Nie można utworzyć pliku %1$s.</string>
+    <string name="cannot_write_file">Nie można zapisać pliku %1$s.</string>
+
+    <string name="cancelled">Anulowano.</string>
+    <string name="sent_to_printer">Wysłano do drukarki (%1$s).</string>
+    <string name="printing_failed">Drukowanie nie powiodło się: %1$s</string>
+    <string name="unknown_error">nieznany błąd</string>
+    <string name="captured_pages">Przechwycono (%1$s).</string>
+    <string name="printed_through_server">Wydrukowano przez serwer wydruku (%1$s).</string>
+    <string name="sent_to_server">Wysłano do serwera wydruku (%1$s). %2$s</string>
+    <string name="scan_cancelled">Anulowano skanowanie.</string>
+    <string name="scanning_failed">Skanowanie nie powiodło się: %1$s</string>
+    <string name="cancelled_job_ended">Anulowano. Zadanie zostało zakończone w drukarce.</string>
+    <string name="cancelled_job_cleared">Anulowano. Drukarka usunęła zadanie.</string>
+    <string name="notification_printing">Drukowanie: %1$s</string>
+    <string name="notification_leftover">Część wcześniejszego zadania nadal znajduje się w drukarce: naciśnij Stop na drukarce</string>
+    <string name="leftover_message">Anulowano. Drukarka nie odebrała dalszych danych, więc część zadania nadal się w niej znajduje: naciśnij Stop na drukarce, aby je usunąć (aplikacja zakończy wtedy zadanie w drukarce).</string>
+    <string name="leftover_hint"> Część zadania nadal znajduje się w drukarce: naciśnij Stop na drukarce, aby je usunąć (aplikacja zakończy wtedy zadanie w drukarce).</string>
+    <string name="notification_channel">Drukowanie i skanowanie</string>
+    <string name="working">Praca…</string>
+
+    <string name="sending_to_print_server">Wysyłanie do serwera wydruku</string>
+    <string name="printing_page">Drukowanie strony %1$d z %2$d</string>
+    <string name="finishing">Kończenie</string>
+    <string name="preparing">Przygotowywanie</string>
+    <string name="cannot_read_document">Nie można odczytać dokumentu: %1$s</string>
+    <string name="pdf_password_open_app">plik PDF jest chroniony hasłem. Otwórz go w aplikacji Drukarka SP 1xx, aby wpisać hasło i go wydrukować.</string>
+    <string name="waiting_for_scan">Oczekiwanie na zakończenie skanowania</string>
+    <string name="waiting_current_job">Oczekiwanie na bieżące zadanie</string>
+    <string name="no_server_any_more">Aplikacja Drukarka SP 1xx nie ma już skonfigurowanego serwera wydruku.</string>
+    <string name="waiting_leftover">Oczekiwanie: część wcześniejszego zadania nadal znajduje się w drukarce. Naciśnij Stop na drukarce.</string>
+    <string name="connecting_printer">Łączenie z drukarką</string>
+    <string name="printer_not_connected_retry">Drukarka nie jest podłączona. Podłącz ją przez USB i spróbuj wydrukować ponownie.</string>
+    <string name="open_app_allow_printer">Otwórz aplikację Drukarka SP 1xx i zezwól jej na używanie drukarki.</string>
+    <string name="cannot_open_printer_period">Nie można otworzyć drukarki.</string>
+    <string name="maximum_copies">Drukarka może wykonać najwyżej %1$d kopii zadania.</string>
+    <string name="printing_generic">Drukowanie</string>
+    <string name="printing_failed_generic">Drukowanie nie powiodło się.</string>
+    <string name="no_usb_access">Brak dostępu USB: otwórz aplikację Drukarka SP 1xx</string>
+    <string name="print_server_description">Serwer wydruku %1$s</string>
+
+    <string name="pdf_encryption_cannot_removed">nie można tutaj usunąć szyfrowania pliku PDF</string>
+    <string name="bold_copy_page_count">kopia z pogrubieniem ma %1$d stron zamiast %2$d</string>
+    <string name="bold_unreadable_parts">Nie można pogrubić tekstu: niektórych części pliku PDF nie można odczytać. Zostanie wydrukowany oryginał.</string>
+    <string name="no_text_to_bold">Ten plik PDF nie zawiera tekstu do pogrubienia (zeskanowane strony są obrazami, a niektóre pliki PDF rysują litery jako kształty).</string>
+    <string name="some_text_not_bold">Nie można pogrubić części tekstu.</string>
+    <string name="bold_failed">Nie można pogrubić tekstu: %1$s. Zostanie wydrukowany oryginał.</string>
+    <string name="bold_too_large">Nie można pogrubić tekstu: plik PDF jest zbyt duży. Zostanie wydrukowany oryginał.</string>
+    <string name="photo_no_dpi">Plik nie określa rozdzielczości, dlatego zdjęcie zostanie dopasowane do strony.</string>
+    <string name="photo_actual_size_crop">Przy %1$d dpi zdjęcie ma %2$d × %3$d mm i jest większe od obszaru drukowania: jego krawędzie zostaną obcięte.</string>
+    <plurals name="photos_no_dpi">
+        <item quantity="one">%d zdjęcie nie określa rozdzielczości i zostanie dopasowane do strony.</item>
+        <item quantity="few">%d zdjęcia nie określają rozdzielczości i zostaną dopasowane do strony.</item>
+        <item quantity="many">%d zdjęć nie określa rozdzielczości i zostanie dopasowanych do strony.</item>
+        <item quantity="other">%d zdjęcia nie określają rozdzielczości i zostaną dopasowane do strony.</item>
+    </plurals>
+    <plurals name="photos_too_large">
+        <item quantity="one">%d zdjęcie jest większe od obszaru drukowania przy własnej rozdzielczości: krawędzie zostaną obcięte.</item>
+        <item quantity="few">%d zdjęcia są większe od obszaru drukowania przy własnej rozdzielczości: krawędzie zostaną obcięte.</item>
+        <item quantity="many">%d zdjęć jest większych od obszaru drukowania przy własnej rozdzielczości: krawędzie zostaną obcięte.</item>
+        <item quantity="other">%d zdjęcia są większe od obszaru drukowania przy własnej rozdzielczości: krawędzie zostaną obcięte.</item>
+    </plurals>
+    <string name="shared_text_empty">Udostępniony tekst jest pusty.</string>
+    <string name="web_pages_browser">Strony internetowe należy drukować z menu Drukuj w przeglądarce.</string>
+    <string name="file_empty">Plik jest pusty.</string>
+    <string name="only_first_file">Zostanie wydrukowany tylko pierwszy plik.</string>
+    <string name="read_windows_1252">Odczytano jako tekst Windows-1252 (nie UTF-8).</string>
+    <string name="unsupported_document">To nie jest plik PDF, zdjęcie ani plik tekstowy.</string>
+    <string name="none_are_photos">Żaden z tych plików nie jest zdjęciem.</string>
+    <plurals name="items_not_photos">
+        <item quantity="one">%d element nie jest zdjęciem i zostanie pominięty.</item>
+        <item quantity="few">%d elementy nie są zdjęciami i zostaną pominięte.</item>
+        <item quantity="many">%d elementów nie jest zdjęciami i zostanie pominiętych.</item>
+        <item quantity="other">%d elementy nie są zdjęciami i zostaną pominięte.</item>
+    </plurals>
+    <plurals name="photo_count">
+        <item quantity="one">%d zdjęcie</item>
+        <item quantity="few">%d zdjęcia</item>
+        <item quantity="many">%d zdjęć</item>
+        <item quantity="other">%d zdjęcia</item>
+    </plurals>
+    <string name="pdf_damaged">Plik PDF jest uszkodzony i nie można go otworzyć (%1$s).</string>
+    <string name="wrong_password_or_damaged">Nieprawidłowe hasło lub uszkodzone dane szyfrowania pliku PDF.</string>
+    <string name="decrypted_pdf_cannot_read">Nie można odczytać odszyfrowanego pliku PDF: %1$s</string>
+
+    <string-array name="orientation_labels">
+        <item>Automatyczna</item>
+        <item>Pionowa</item>
+        <item>Pozioma</item>
+    </string-array>
+    <string-array name="pdf_scale_labels">
+        <item>Automatyczna (100 % przy zgodnym papierze)</item>
+        <item>Dopasuj do obszaru drukowania</item>
+        <item>Rzeczywisty rozmiar (100 %)</item>
+    </string-array>
+    <string-array name="photo_size_labels">
+        <item>Dopasuj do strony</item>
+        <item>Wypełnij stronę (przytnij)</item>
+        <item>Rzeczywisty rozmiar (według dpi)</item>
+    </string-array>
+    <string-array name="bold_level_labels">
+        <item>Wyłączone</item>
+        <item>Nieznaczne</item>
+        <item>Średnie</item>
+        <item>Silne</item>
+    </string-array>
+    <string-array name="font_labels">
+        <item>O stałej szerokości</item>
+        <item>Bezszeryfowa</item>
+        <item>Szeryfowa</item>
+    </string-array>
+    <string-array name="halftone_labels">
+        <item>Zdjęcie (gładkie przejścia tonalne)</item>
+        <item>Tekst (dobre odwzorowanie szczegółów)</item>
+        <item>Grafika (raster liniowy)</item>
+        <item>Dyfuzyjny</item>
+        <item>Tylko czerń i biel</item>
+    </string-array>
+    <string-array name="media_type_labels">
+        <item>Zwykły i z recyklingu</item>
+        <item>Zwykły</item>
+        <item>Z recyklingu</item>
+        <item>Cienki</item>
+        <item>Gruby</item>
+        <item>Karton</item>
+        <item>Koperta</item>
+        <item>Folia</item>
+    </string-array>
+    <string-array name="scan_format_labels">
+        <item>Obraz PNG</item>
+        <item>Obraz JPEG</item>
+        <item>Dokument PDF</item>
+    </string-array>
+</resources>

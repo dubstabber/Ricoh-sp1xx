@@ -42,25 +42,24 @@ class ScanPanel(private val activity: Activity) {
     }
 
     init {
-        view.addView(text("Scan", 17f, bold = true).apply { setPadding(0, dp(20), 0, dp(6)) })
-        view.addView(text("Put the page face down on the glass, aligned with the corner " +
-            "mark, and close the lid.", 15f))
-        mode = spinner(listOf("Grey", "Colour"), prefs.getInt("mode", 0)) {
+        view.addView(text(activity.getString(R.string.scan), 17f, bold = true).apply { setPadding(0, dp(20), 0, dp(6)) })
+        view.addView(text(activity.getString(R.string.scan_instructions), 15f))
+        mode = spinner(listOf(activity.getString(R.string.grey), activity.getString(R.string.colour)), prefs.getInt("mode", 0)) {
             prefs.edit().putInt("mode", it).apply()
         }
         resolution = spinner(listOf("300 dpi", "600 dpi"), prefs.getInt("dpi", 0)) {
             prefs.edit().putInt("dpi", it).apply()
         }
-        format = spinner(ScanSaver.Format.entries.map { it.label }, prefs.getInt("format", 0)) {
+        format = spinner(activity.resources.getStringArray(R.array.scan_format_labels).toList(), prefs.getInt("format", 0)) {
             prefs.edit().putInt("format", it).apply()
         }
-        view.addView(option("Mode", mode))
-        view.addView(option("Resolution", resolution))
-        view.addView(option("Save as", format))
+        view.addView(option(activity.getString(R.string.mode), mode))
+        view.addView(option(activity.getString(R.string.resolution), resolution))
+        view.addView(option(activity.getString(R.string.save_as), format))
         val buttons = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        scanButton = Button(activity).apply { text = "Scan"; setOnClickListener { start() } }
-        cancelButton = Button(activity).apply { text = "Cancel"; setOnClickListener { Session.cancel(false) } }
-        shareButton = Button(activity).apply { text = "Share"; setOnClickListener { share() } }
+        scanButton = Button(activity).apply { text = activity.getString(R.string.scan); setOnClickListener { start() } }
+        cancelButton = Button(activity).apply { text = activity.getString(R.string.cancel); setOnClickListener { Session.cancel(false) } }
+        shareButton = Button(activity).apply { text = activity.getString(R.string.share); setOnClickListener { share() } }
         buttons.addView(scanButton)
         buttons.addView(cancelButton)
         buttons.addView(shareButton)
@@ -89,10 +88,10 @@ class ScanPanel(private val activity: Activity) {
         val result = Session.scanResult
         shareButton.visibility = if (result != null && !scanning) View.VISIBLE else View.GONE
         progressText.text = when {
-            scanning && o!!.saving -> "Saving…"
-            scanning && o!!.cancel.level > 0 -> "Cancelling…"
-            scanning && o!!.percent == 0 -> "Starting the scanner…"
-            scanning -> "Scanning… ${o!!.percent} %"
+            scanning && o!!.saving -> activity.getString(R.string.saving)
+            scanning && o!!.cancel.level > 0 -> activity.getString(R.string.cancelling)
+            scanning && o!!.percent == 0 -> activity.getString(R.string.starting_scanner)
+            scanning -> activity.getString(R.string.scanning_percent, o!!.percent)
             else -> Session.scanMessage
         }
         if (result?.preview != shown) {
@@ -120,7 +119,7 @@ class ScanPanel(private val activity: Activity) {
         val send = Intent(Intent.ACTION_SEND).setType(r.mime).putExtra(Intent.EXTRA_STREAM, r.uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-        activity.startActivity(Intent.createChooser(send, "Share the scan"))
+        activity.startActivity(Intent.createChooser(send, activity.getString(R.string.share_scan)))
     }
 
     // ---------------------------------------------------------------- views

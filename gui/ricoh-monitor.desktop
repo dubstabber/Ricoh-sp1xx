@@ -2,9 +2,12 @@
 Type=Application
 Name=Ricoh SP 1xx Monitor
 GenericName=Printer Status Monitor
+GenericName[pl]=Monitor stanu drukarki
 Comment=Status, toner level and settings for Ricoh SP 110/111/112 printers
+Comment[pl]=Stan, poziom tonera i ustawienia drukarek Ricoh SP 110/111/112
 Exec=ricoh-monitor
 Icon=printer
 Terminal=false
 Categories=System;Settings;HardwareSettings;Printing;
 Keywords=printer;toner;ricoh;status;
+Keywords[pl]=drukarka;toner;ricoh;stan;status;

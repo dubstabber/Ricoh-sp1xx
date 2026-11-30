@@ -19,12 +19,12 @@ class BusyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Printing and scanning", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(CHANNEL, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW))
         val open = android.app.PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(intent?.getStringExtra(EXTRA_TEXT) ?: "Working…")
+            .setContentTitle(intent?.getStringExtra(EXTRA_TEXT) ?: getString(R.string.working))
             .setContentIntent(open)
             .setOngoing(true)
             .build()

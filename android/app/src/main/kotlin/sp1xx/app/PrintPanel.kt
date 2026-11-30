@@ -103,23 +103,22 @@ class PrintPanel(private val activity: Activity) {
     private val prepareTask = Runnable { prepareNow() }
     private val slowNotice = Runnable { // a long text takes a while to lay out again
         val d = doc ?: return@Runnable
-        docText.text = "${d.name}: preparing the pages…"
+        docText.text = activity.getString(R.string.preparing_document_pages, d.name)
         previewBox.visibility = View.GONE
     }
 
     init {
-        view.addView(text("Print", 17f, bold = true).apply { setPadding(0, dp(20), 0, dp(6)) })
-        docText = text("Share a PDF, photos or a text file to SP 1xx Printer, or choose one here. " +
-            "You can also print a test page.", 15f)
+        view.addView(text(activity.getString(R.string.print), 17f, bold = true).apply { setPadding(0, dp(20), 0, dp(6)) })
+        docText = text(activity.getString(R.string.print_intro), 15f)
         view.addView(docText)
-        chooseButton = Button(activity).apply { text = "Choose file…"; setOnClickListener { choose() } }
+        chooseButton = Button(activity).apply { text = activity.getString(R.string.choose_file); setOnClickListener { choose() } }
         view.addView(chooseButton, LinearLayout.LayoutParams(-2, -2))
 
         // ---- settings of the document's format, remembered per format
         formatTitle = text("", 15f, bold = true).apply { setPadding(0, dp(10), 0, dp(2)) }
         view.addView(formatTitle)
         pagesEdit = EditText(activity).apply {
-            hint = "All (or e.g. 1-3, 5)"
+            hint = activity.getString(R.string.all_pages_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_DONE
@@ -135,32 +134,37 @@ class PrintPanel(private val activity: Activity) {
                 false // the system still hides the keyboard
             }
         }
-        pagesRow = option("Pages", pagesEdit)
+        pagesRow = option(activity.getString(R.string.pages), pagesEdit)
         view.addView(pagesRow)
 
-        pdfScale = spinner(PDF_SCALES.map { it.second }, "pdf.scale", 0)
-        pdfOrientation = spinner(Orientation.entries.map { it.label }, "pdf.orientation", 0)
-        pdfBold = spinner(BOLD_LEVELS, "pdf.bold", 0)
-        pdfBox = box(option("Scale", pdfScale), option("Orientation", pdfOrientation), option("Bold text", pdfBold))
+        pdfScale = spinner(activity.resources.getStringArray(R.array.pdf_scale_labels).toList(), "pdf.scale", 0)
+        pdfOrientation = spinner(activity.resources.getStringArray(R.array.orientation_labels).toList(), "pdf.orientation", 0)
+        pdfBold = spinner(activity.resources.getStringArray(R.array.bold_level_labels).toList(), "pdf.bold", 0)
+        pdfBox = box(option(activity.getString(R.string.scale), pdfScale),
+            option(activity.getString(R.string.orientation), pdfOrientation),
+            option(activity.getString(R.string.bold_text), pdfBold))
 
-        photoSize = spinner(PHOTO_SIZES.map { it.second }, "photo.size", 0)
-        photoOrientation = spinner(Orientation.entries.map { it.label }, "photo.orientation", 0)
+        photoSize = spinner(activity.resources.getStringArray(R.array.photo_size_labels).toList(), "photo.size", 0)
+        photoOrientation = spinner(activity.resources.getStringArray(R.array.orientation_labels).toList(), "photo.orientation", 0)
         photoMargin = spinner(PHOTO_MARGINS_MM.map { marginLabel(it) }, "photo.margin", 0)
-        photoBox = box(option("Size", photoSize), option("Orientation", photoOrientation),
-            option("Margins", photoMargin))
+        photoBox = box(option(activity.getString(R.string.size), photoSize),
+            option(activity.getString(R.string.orientation), photoOrientation),
+            option(activity.getString(R.string.margins), photoMargin))
 
-        textFont = spinner(TextFont.entries.map { it.label }, "text.font", 0)
-        textSize = spinner(TEXT_SIZES.map { "${it.toInt()} pt" }, "text.size", TEXT_SIZES.indexOf(10f))
-        textMargin = spinner(TEXT_MARGINS_MM.map { "$it mm" }, "text.margin", TEXT_MARGINS_MM.indexOf(15))
-        textHeader = checkBox("File name and page numbers at the top", "text.header", true)
-        textBox = box(option("Font", textFont), option("Text size", textSize), option("Margins", textMargin),
+        textFont = spinner(activity.resources.getStringArray(R.array.font_labels).toList(), "text.font", 0)
+        textSize = spinner(TEXT_SIZES.map { activity.getString(R.string.points, it.toInt()) }, "text.size", TEXT_SIZES.indexOf(10f))
+        textMargin = spinner(TEXT_MARGINS_MM.map { activity.getString(R.string.margin_mm, it) }, "text.margin", TEXT_MARGINS_MM.indexOf(15))
+        textHeader = checkBox(activity.getString(R.string.file_header), "text.header", true)
+        textBox = box(option(activity.getString(R.string.font), textFont),
+            option(activity.getString(R.string.text_size), textSize),
+            option(activity.getString(R.string.margins), textMargin),
             textHeader)
 
         view.addView(pdfBox)
         view.addView(photoBox)
         view.addView(textBox)
         reverse = CheckBox(activity).apply {
-            text = "Last page first"
+            text = activity.getString(R.string.last_page_first)
             setOnCheckedChangeListener { _, _ -> if (!quiet) prepare() }
         }
         view.addView(reverse)
@@ -171,7 +175,7 @@ class PrintPanel(private val activity: Activity) {
             maxHeight = dp(320)
             setBackgroundColor(Color.rgb(0x9e, 0x9e, 0x9e)) // a thin frame round the white sheet
             setPadding(dp(1), dp(1), dp(1), dp(1))
-            contentDescription = "Preview of the first page to print"
+            contentDescription = activity.getString(R.string.preview_first_page)
         }
         previewText = text("", 13f)
         previewBox = LinearLayout(activity).apply {
@@ -183,15 +187,15 @@ class PrintPanel(private val activity: Activity) {
         view.addView(previewBox)
 
         // ---- printer settings, for every format
-        view.addView(text("Printer settings", 15f, bold = true).apply { setPadding(0, dp(10), 0, dp(2)) })
+        view.addView(text(activity.getString(R.string.printer_settings), 15f, bold = true).apply { setPadding(0, dp(10), 0, dp(2)) })
         paper = spinner(Paper.entries.map { it.label }, "paper", 0)
         quality = spinner(listOf("600 dpi", "1200 × 600 dpi"), "quality", 0, preview = false)
-        halftone = spinner(PrintOptions.HALFTONES.map { it.second }, "halftone", 0, preview = false)
-        media = spinner(PrintOptions.MEDIA_TYPES.map { it.second }, "media", 0, preview = false)
-        view.addView(option("Paper size", paper))
-        view.addView(option("Quality", quality))
-        view.addView(option("Halftone", halftone))
-        view.addView(option("Paper type", media))
+        halftone = spinner(activity.resources.getStringArray(R.array.halftone_labels).toList(), "halftone", 0, preview = false)
+        media = spinner(activity.resources.getStringArray(R.array.media_type_labels).toList(), "media", 0, preview = false)
+        view.addView(option(activity.getString(R.string.paper_size), paper))
+        view.addView(option(activity.getString(R.string.quality), quality))
+        view.addView(option(activity.getString(R.string.halftone), halftone))
+        view.addView(option(activity.getString(R.string.paper_type), media))
 
         copiesText = text(copies.toString(), 17f).apply { gravity = Gravity.CENTER; minWidth = dp(40) }
         val copiesBox = LinearLayout(activity).apply {
@@ -201,14 +205,14 @@ class PrintPanel(private val activity: Activity) {
             addView(copiesText)
             addView(Button(activity).apply { text = "+"; setOnClickListener { setCopies(copies + 1) } })
         }
-        view.addView(option("Copies", copiesBox))
-        tonerSave = checkBox("Toner save", "tonerSave", false, preview = false)
+        view.addView(option(activity.getString(R.string.copies), copiesBox))
+        tonerSave = checkBox(activity.getString(R.string.toner_save), "tonerSave", false, preview = false)
         view.addView(tonerSave)
 
         val buttons = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        printButton = Button(activity).apply { text = "Print"; setOnClickListener { start(test = false) } }
-        testButton = Button(activity).apply { text = "Print test page"; setOnClickListener { start(test = true) } }
-        cancelButton = Button(activity).apply { text = "Cancel"; setOnClickListener { cancel() } }
+        printButton = Button(activity).apply { text = activity.getString(R.string.print); setOnClickListener { start(test = false) } }
+        testButton = Button(activity).apply { text = activity.getString(R.string.print_test_page); setOnClickListener { start(test = true) } }
+        cancelButton = Button(activity).apply { text = activity.getString(R.string.cancel); setOnClickListener { cancel() } }
         buttons.addView(printButton)
         buttons.addView(testButton)
         buttons.addView(cancelButton)
@@ -232,7 +236,7 @@ class PrintPanel(private val activity: Activity) {
         testButton.isEnabled = free
         cancelButton.visibility = if (printing) View.VISIBLE else View.GONE
         val level = o?.cancel?.level ?: 0
-        cancelButton.text = if (level == 0) "Cancel" else "Stop now"
+        cancelButton.text = activity.getString(if (level == 0) R.string.cancel else R.string.stop_now)
         cancelButton.isEnabled = level < 2
         chooseButton.isEnabled = !printing
         for (v in listOf(paper, quality, halftone, media, tonerSave, pagesEdit, pdfScale, pdfOrientation, pdfBold,
@@ -241,24 +245,25 @@ class PrintPanel(private val activity: Activity) {
         val net = o?.net
         if (printing && net != null) {
             progressText.text = when {
-                level == 2 -> "Stopping…"
-                level == 1 -> "Cancelling…"
-                o!!.page < 0 -> "Starting…"
-                net.phase == NetPrint.Phase.RENDER && o.page > 0 -> "Preparing page ${o.page} of ${o.pages}…"
-                net.phase == NetPrint.Phase.RENDER -> "Preparing copies and back sides…"
+                level == 2 -> activity.getString(R.string.stopping)
+                level == 1 -> activity.getString(R.string.cancelling)
+                o!!.page < 0 -> activity.getString(R.string.starting)
+                net.phase == NetPrint.Phase.RENDER && o.page > 0 ->
+                    activity.getString(R.string.preparing_page, o.page, o.pages)
+                net.phase == NetPrint.Phase.RENDER -> activity.getString(R.string.preparing_copies)
                 net.phase == NetPrint.Phase.SEND ->
-                    "Sending to the print server… (${net.sent / 1024} of ${net.size / 1024} KB)"
-                else -> net.remote.ifEmpty { "On the print server" }
+                    activity.getString(R.string.sending_to_server, net.sent / 1024, net.size / 1024)
+                else -> net.remote.ifEmpty { activity.getString(R.string.on_print_server) }
             }
             main.postDelayed(ticker, 500)
         } else if (printing) {
             val kb = (Session.printer?.progress()?.get(0) ?: 0L) / 1024
             progressText.text = when {
-                level == 2 -> "Stopping… ($kb KB sent)"
-                level == 1 -> "Cancelling after this page… ($kb KB sent). Tap Stop now to stop at once."
-                o!!.page < 0 -> "Starting…"
-                o.page > 0 -> "Preparing and sending page ${o.page} of ${o.pages}… ($kb KB sent)"
-                else -> "Finishing… ($kb KB sent)"
+                level == 2 -> activity.getString(R.string.stopping_sent, kb)
+                level == 1 -> activity.getString(R.string.cancelling_after_page, kb)
+                o!!.page < 0 -> activity.getString(R.string.starting)
+                o.page > 0 -> activity.getString(R.string.preparing_sending_page, o.page, o.pages, kb)
+                else -> activity.getString(R.string.finishing_sent, kb)
             }
             main.postDelayed(ticker, 500)
         } else {
@@ -283,7 +288,7 @@ class PrintPanel(private val activity: Activity) {
         val shared = if (intent.action == Intent.ACTION_SEND)
             intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() else null
         if (shared.isNullOrBlank()) return false
-        val title = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() } ?: "Shared text"
+        val title = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() } ?: activity.getString(R.string.shared_text)
         open { Documents.fromText(activity, shared, title) }
         return true
     }
@@ -319,13 +324,13 @@ class PrintPanel(private val activity: Activity) {
         try {
             activity.startActivityForResult(pick, REQUEST_OPEN)
         } catch (_: ActivityNotFoundException) {
-            docText.text = "This device has no file picker: share the file to SP 1xx Printer instead."
+            docText.text = activity.getString(R.string.no_file_picker)
         }
     }
 
     private fun open(load: () -> Document) {
         closePasswordDialog() // a newer document replaces one waiting for its password
-        docText.text = "Opening…"
+        docText.text = activity.getString(R.string.opening)
         doc = null
         prepared = null
         prepareGen++
@@ -348,7 +353,7 @@ class PrintPanel(private val activity: Activity) {
                 loading = false
                 result.onSuccess { loaded(it) }.onFailure {
                     doc = null
-                    docText.text = "Cannot open the document: ${it.message ?: it}"
+                    docText.text = activity.getString(R.string.cannot_open_document, it.message ?: it)
                 }
                 render()
             }
@@ -364,7 +369,7 @@ class PrintPanel(private val activity: Activity) {
         reverse.isChecked = false
         quiet = false
         showFormat(d)
-        docText.text = "${d.name}: preparing the pages…"
+        docText.text = activity.getString(R.string.preparing_document_pages, d.name)
         prepare()
     }
 
@@ -373,15 +378,15 @@ class PrintPanel(private val activity: Activity) {
      * user gives up. The password is only kept in memory, with the document.
      */
     private fun askPassword(locked: Documents.Locked, gen: Int) {
-        docText.text = "“${locked.name}” is protected by a password."
+        docText.text = activity.getString(R.string.password_protected_name, locked.name)
         val field = EditText(activity).apply {
-            hint = "Password"
+            hint = activity.getString(R.string.password)
             isSingleLine = true // first: it would replace the password masking set by inputType
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             imeOptions = EditorInfo.IME_ACTION_DONE
         }
         val show = CheckBox(activity).apply {
-            text = "Show password"
+            text = activity.getString(R.string.show_password)
             setOnCheckedChangeListener { _, on ->
                 val at = field.selectionEnd
                 field.inputType = InputType.TYPE_CLASS_TEXT or
@@ -401,11 +406,11 @@ class PrintPanel(private val activity: Activity) {
             addView(status)
         }
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("Password needed")
-            .setMessage("“${locked.name}” is protected. Enter its password to print it.")
+            .setTitle(R.string.password_needed)
+            .setMessage(activity.getString(R.string.password_dialog_message, locked.name))
             .setView(box)
-            .setPositiveButton("Open", null) // set below: a wrong password keeps the dialog open
-            .setNegativeButton("Cancel", null)
+            .setPositiveButton(R.string.open, null) // set below: a wrong password keeps the dialog open
+            .setNegativeButton(R.string.cancel, null)
             .create()
         passwordDialog = dialog
         var checking = false
@@ -415,7 +420,7 @@ class PrintPanel(private val activity: Activity) {
             dialog.dismiss()
             loading = false
             if (locked.dir != Session.activeDocDir) locked.dir.deleteRecursively()
-            docText.text = "Not opened: “${locked.name}” needs its password."
+            docText.text = activity.getString(R.string.not_opened_password, locked.name)
             render()
         }
         fun submit() {
@@ -423,7 +428,7 @@ class PrintPanel(private val activity: Activity) {
             checking = true
             val password = field.text.toString()
             field.error = null
-            status.text = "Checking…"
+            status.text = activity.getString(R.string.checking)
             status.setTextColor(docText.currentTextColor)
             status.visibility = View.VISIBLE
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
@@ -435,9 +440,9 @@ class PrintPanel(private val activity: Activity) {
                     val e = result.exceptionOrNull()
                     if (e is Documents.WrongPassword) {
                         status.text = when {
-                            password.isEmpty() -> "Enter the password."
+                            password.isEmpty() -> activity.getString(R.string.enter_password)
                             e.detail != null -> e.detail
-                            else -> "Wrong password. Try again."
+                            else -> activity.getString(R.string.wrong_password_retry)
                         }
                         status.setTextColor(Color.rgb(0xd3, 0x2f, 0x2f))
                         field.error = status.text // also read when the field has focus
@@ -450,7 +455,7 @@ class PrintPanel(private val activity: Activity) {
                     loading = false
                     result.onSuccess { loaded(it) }.onFailure {
                         if (locked.dir != Session.activeDocDir) locked.dir.deleteRecursively()
-                        docText.text = "Cannot open the document: ${it.message ?: it}"
+                        docText.text = activity.getString(R.string.cannot_open_document, it.message ?: it)
                     }
                     render()
                 }
@@ -486,9 +491,9 @@ class PrintPanel(private val activity: Activity) {
     /** Shows the settings of [d]'s format. */
     private fun showFormat(d: Document?) {
         formatTitle.text = when (d) {
-            is Document.Pdf -> "PDF settings"
-            is Document.Photos -> "Photo settings"
-            is Document.Text -> "Text settings"
+            is Document.Pdf -> activity.getString(R.string.pdf_settings)
+            is Document.Photos -> activity.getString(R.string.photo_settings)
+            is Document.Text -> activity.getString(R.string.text_settings)
             null -> ""
         }
         formatTitle.visibility = if (d == null) View.GONE else View.VISIBLE
@@ -522,9 +527,9 @@ class PrintPanel(private val activity: Activity) {
             if (gen != prepareGen) return@execute // already changed again (read without a lock: a hint only)
             val p = try {
                 val count = d.pageCount(sheet, styles)
-                if (count == 0) throw java.io.IOException("the document has no pages")
+                if (count == 0) throw java.io.IOException(activity.getString(R.string.document_has_no_pages))
                 try {
-                    val chosen = PageRanges.parse(range, count)
+                    val chosen = PageRanges.parse(range, count, activity)
                     val order = if (reversed) chosen.reversedArray() else chosen
                     // bold text: Android draws strokes thinner than a pixel a pixel wide, so a
                     // plain preview would look bolder than the print; at 8x it looks as it prints
@@ -550,21 +555,27 @@ class PrintPanel(private val activity: Activity) {
     private fun show(d: Document, p: Prepared) {
         pagesEdit.error = p.rangeError
         val lines = ArrayList<String>()
-        lines += if (p.error != null) "${d.name}: cannot prepare the pages: ${p.error}"
-        else "Ready: ${d.name} (${p.count} page${if (p.count == 1) "" else "s"})"
+        lines += if (p.error != null) activity.getString(R.string.cannot_prepare_pages, d.name, p.error)
+        else activity.getString(R.string.ready_document, d.name,
+            activity.resources.getQuantityString(R.plurals.page_count, p.count, p.count))
         val order = p.order
         if (order != null && (order.size != p.count || p.reversed)) {
             val chosen = if (p.reversed) order.reversedArray() else order
-            lines += "Printing " + (if (order.size == p.count) "all pages" else
-                "page${if (order.size == 1) "" else "s"} ${PageRanges.describe(chosen)}") +
-                (if (p.reversed) ", last page first" else "") + "."
+            val all = order.size == p.count
+            lines += activity.getString(when {
+                all && p.reversed -> R.string.printing_all_pages_reversed
+                all -> R.string.printing_all_pages
+                p.reversed -> R.string.printing_selected_pages_reversed
+                else -> R.string.printing_selected_pages
+            }, *if (all) emptyArray() else arrayOf(PageRanges.describe(chosen)))
         }
         if (d.note.isNotEmpty()) lines += d.note
         if (p.remarks.isNotEmpty()) lines += p.remarks
         docText.text = lines.joinToString("\n")
         if (p.preview != null && order != null) {
             preview.setImageBitmap(p.preview) // the old one is left to the GC
-            previewText.text = if (p.count == 1) "Preview" else "Preview of page ${order[0] + 1}, the first to print"
+            previewText.text = if (p.count == 1) activity.getString(R.string.preview)
+            else activity.getString(R.string.preview_page, order[0] + 1)
             previewBox.visibility = View.VISIBLE
         } else {
             previewBox.visibility = View.GONE
@@ -572,11 +583,11 @@ class PrintPanel(private val activity: Activity) {
     }
 
     private fun styles() = Styles(
-        pdfScale = PDF_SCALES[pdfScale.selectedItemPosition].first,
+        pdfScale = PDF_SCALES[pdfScale.selectedItemPosition],
         pdfOrientation = Orientation.entries[pdfOrientation.selectedItemPosition],
         pdfBold = pdfBold.selectedItemPosition,
         photo = PhotoStyle(
-            size = PHOTO_SIZES[photoSize.selectedItemPosition].first,
+            size = PHOTO_SIZES[photoSize.selectedItemPosition],
             orientation = Orientation.entries[photoOrientation.selectedItemPosition],
             marginPt = marginPt(PHOTO_MARGINS_MM[photoMargin.selectedItemPosition]),
         ),
@@ -594,9 +605,9 @@ class PrintPanel(private val activity: Activity) {
         paper = Paper.entries[paper.selectedItemPosition],
         copies = copies,
         xdpi = if (quality.selectedItemPosition == 1) 1200 else 600,
-        halftone = PrintOptions.HALFTONES[halftone.selectedItemPosition].first,
+        halftone = PrintOptions.HALFTONES[halftone.selectedItemPosition],
         tonerSave = tonerSave.isChecked,
-        mediaType = PrintOptions.MEDIA_TYPES[media.selectedItemPosition].first,
+        mediaType = PrintOptions.MEDIA_TYPES[media.selectedItemPosition],
     )
 
     private fun start(test: Boolean) {
@@ -612,7 +623,7 @@ class PrintPanel(private val activity: Activity) {
             if (flag.delete()) opts = opts.copy(capture = File(dir, "capture.prn").path)
         }
         if (test || d == null || p == null || order == null) {
-            Session.print("Android test page", { TestPage(Strip.deviceName) }, opts, null)
+            Session.print(activity.getString(R.string.android_test_page), { TestPage(Strip.deviceName) }, opts, null)
             return
         }
         val styles = styles() // as prepared: any change since would have bumped prepareGen
@@ -686,6 +697,9 @@ class PrintPanel(private val activity: Activity) {
 
     private fun dp(v: Int) = (v * activity.resources.displayMetrics.density + 0.5f).toInt()
 
+    private fun marginLabel(mm: Int) = if (mm == 0) activity.getString(R.string.minimum_margin)
+        else activity.getString(R.string.margin_mm, mm)
+
     private fun Intent.streamUri(): Uri? =
         if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         else @Suppress("DEPRECATION") getParcelableExtra(Intent.EXTRA_STREAM)
@@ -699,22 +713,12 @@ class PrintPanel(private val activity: Activity) {
         const val PREVIEW_PX = 480          // preview width in pixels
         const val PREVIEW_IMAGE_SIDE = 600  // photos are decoded this small for it
 
-        val PDF_SCALES = listOf(
-            Scale.AUTO to "Auto (100 % on matching paper)",
-            Scale.FIT to "Fit to printable area",
-            Scale.ACTUAL to "Actual size (100 %)",
-        )
-        val PHOTO_SIZES = listOf(
-            Scale.FIT to "Fit to page",
-            Scale.FILL to "Fill the page (crop)",
-            Scale.ACTUAL to "Actual size (by its dpi)",
-        )
-        val BOLD_LEVELS = listOf("Off", "Slightly bolder", "Bold", "Extra bold") // as Styles.BOLD_STRENGTHS
+        val PDF_SCALES = listOf(Scale.AUTO, Scale.FIT, Scale.ACTUAL)
+        val PHOTO_SIZES = listOf(Scale.FIT, Scale.FILL, Scale.ACTUAL)
         val PHOTO_MARGINS_MM = listOf(0, 10, 15, 20) // 0: the printer's minimum
         val TEXT_SIZES = listOf(8f, 9f, 10f, 11f, 12f, 14f, 16f)
         val TEXT_MARGINS_MM = listOf(10, 15, 20, 25)
 
-        fun marginLabel(mm: Int) = if (mm == 0) "Minimum (4.6 mm)" else "$mm mm"
         fun marginPt(mm: Int) = if (mm == 0) HARDWARE_MARGIN_PT.toFloat() else mm * 72f / 25.4f
     }
 }

@@ -24,6 +24,7 @@ import urllib.request
 import weakref
 
 from .device import DeviceError
+from .i18n import _
 
 try:
     import cups  # pycups
@@ -40,10 +41,11 @@ ADMIN_TIMEOUT = 300  # pkexec waits while the password is typed
 SBIN = "/usr/sbin:/sbin"  # lpinfo and lpadmin on Debian and openSUSE: not
 #                           on a user's PATH there
 
-NO_SERVER = ("Cannot connect to the print server at %s. Is it on and on this "
-             "network?")
-NO_SERVICE = ("No live status from the print server at %s (port %d): run "
-              "server-setup.sh there again to add it, or check that it is on.")
+NO_SERVER = _(
+    "Cannot connect to the print server at %s. Is it on and on this network?")
+NO_SERVICE = _(
+    "No live status from the print server at %s (port %d): run "
+    "server-setup.sh there again to add it, or check that it is on.")
 
 
 class RemoteError(DeviceError):
@@ -99,7 +101,7 @@ def parse_address(text):
     ipp://host:631/printers/NAME."""
     text = (text or "").strip()
     if not text:
-        raise RemoteError("Enter the print server's address.")
+        raise RemoteError(_("Enter the print server's address."))
     if "://" in text:
         url = text
     elif text.count(":") > 1 and "[" not in text:
@@ -109,7 +111,7 @@ def parse_address(text):
     try:
         return _split(url)
     except ValueError:
-        raise RemoteError('"%s" is not an address.' % text) from None
+        raise RemoteError(_('"%s" is not an address.') % text) from None
 
 
 def server_of_uri(uri):
@@ -138,10 +140,10 @@ def model_name(model):
 def label(server, queue=False):
     """"Ricoh SP 112SU on 192.168.88.7 (print server)"; queue: with the
     server's queue, for a server that shares more than one."""
-    return "%s on %s (print server%s)" % (
+    return _("%s on %s (print server%s)") % (
         model_name(server.get("model")),
         address_of(server["host"], server["port"]),
-        ", queue " + server["queue"] if queue else "")
+        _(", queue ") + server["queue"] if queue else "")
 
 
 def model_ppd(model):
@@ -182,8 +184,9 @@ _IPP_NOT_FOUND, _IPP_SERVICE_UNAVAILABLE = 0x0406, 0x0502
 def _connect(host, port, timeout):
     """A pycups connection to the print server's CUPS."""
     if cups is None:
-        raise RemoteError("Printing through a print server needs pycups "
-                          "(the python3-cups package).")
+        raise RemoteError(_(
+            "Printing through a print server needs pycups (the python3-cups "
+            "package)."))
     # pycups gives a server that does not answer 30 s and takes no timeout:
     # a plain connection finds that out sooner.
     socket.create_connection((host, port), timeout).close()
@@ -205,7 +208,7 @@ def find_queues(address, timeout=5, connect=_connect):
         else:
             found = conn.getPrinters()
     except socket.gaierror:
-        raise RemoteError("Unknown print server address: %s." % host) from None
+        raise RemoteError(_("Unknown print server address: %s.") % host) from None
     except (OSError, RuntimeError):  # pycups: "failed to connect to server"
         raise RemoteError(NO_SERVER % where) from None
     except _CUPS_ERRORS as e:
@@ -213,23 +216,25 @@ def find_queues(address, timeout=5, connect=_connect):
         if status == _IPP_SERVICE_UNAVAILABLE:  # it went away meanwhile
             raise RemoteError(NO_SERVER % where) from None
         if named and status == _IPP_NOT_FOUND:
-            raise RemoteError("The print server at %s has no printer %s."
+            raise RemoteError(_("The print server at %s has no printer %s.")
                               % (where, named)) from None
-        raise RemoteError("%s is not a CUPS print server, or it refuses this "
-                          "computer (%s)." % (where, text or status)) from None
+        raise RemoteError(_(
+            "%s is not a CUPS print server, or it refuses this computer "
+            "(%s).") % (where, text or status)) from None
     shared = {n: a.get("printer-make-and-model") or ""
               for n, a in found.items() if a.get("printer-is-shared", True)}
     if not shared:
-        raise RemoteError("The print server at %s shares no printers. Run "
-                          "server-setup.sh there." % where)
+        raise RemoteError(_(
+            "The print server at %s shares no printers. Run server-setup.sh "
+            "there.") % where)
     ricoh = [{"host": host, "port": port, "queue": n, "model": model,
               "uri": printer_uri(host, port, n)}
              for n, model in sorted(shared.items())
              if "ricoh-sp1xx" in model.lower()]
     if not ricoh:
-        raise RemoteError("The print server at %s shares no printer with the "
-                          "Ricoh SP 1xx driver (found: %s)."
-                          % (where, ", ".join(sorted(shared))))
+        raise RemoteError(_(
+            "The print server at %s shares no printer with the Ricoh SP 1xx "
+            "driver (found: %s).") % (where, ", ".join(sorted(shared))))
     return ricoh
 
 
@@ -244,18 +249,19 @@ def _run(cmd, run, timeout=ADMIN_TIMEOUT):
                    stdin=subprocess.DEVNULL, env=env, timeout=timeout,
                    start_new_session=True)
     except OSError as e:
-        raise RemoteError("Cannot run %s (%s): install CUPS's command-line "
-                          "tools (cups-client) to print through a print "
-                          "server." % (name, e.strerror or e)) from None
+        raise RemoteError(_(
+            "Cannot run %s (%s): install CUPS's command-line tools "
+            "(cups-client) to print through a print server.")
+            % (name, e.strerror or e)) from None
     except subprocess.TimeoutExpired:
-        raise RemoteError("%s did not finish within %d seconds."
+        raise RemoteError(_("%s did not finish within %d seconds.")
                           % (name, timeout)) from None
 
 
 def _error(r):
     lines = [l.strip() for l in (r.stderr or r.stdout or "").splitlines()]
     lines = [l for l in lines if l]
-    return lines[-1] if lines else "exit status %d" % r.returncode
+    return lines[-1] if lines else _("exit status %d") % r.returncode
 
 
 _DENIED = ("forbidden", "not authorized", "unauthorized", "authentic",
@@ -278,16 +284,17 @@ def _lpadmin(args, run, gone_ok=False):
     if r.returncode == 0 or gone_ok and "does not exist" in _error(r):
         return
     if 'scheme "ricohnet"' in _error(r):  # installed before ricohnet came
-        raise RemoteError("The driver on this computer has no ricohnet "
-                          "backend yet: run ./install.sh again, then try "
-                          "again.")
+        raise RemoteError(_(
+            "The driver on this computer has no ricohnet backend yet: run "
+            "./install.sh again, then try again."))
     command = shlex.join(["sudo", "lpadmin"] + args)
     if denied:
-        raise RemoteError("Changing printers needs an administrator on this "
-                          "computer (%s). Run this in a terminal:\n  %s"
-                          % (_error(r), command))
-    raise RemoteError("lpadmin failed (%s). Run this in a terminal to try "
-                      "again:\n  %s" % (_error(r), command))
+        raise RemoteError(_(
+            "Changing printers needs an administrator on this computer (%s). "
+            "Run this in a terminal:\n  %s") % (_error(r), command))
+    raise RemoteError(_(
+        "lpadmin failed (%s). Run this in a terminal to try again:\n  %s")
+        % (_error(r), command))
 
 
 def create_queue(server, run=subprocess.run, taken=()):
@@ -311,15 +318,15 @@ def create_queue(server, run=subprocess.run, taken=()):
     elif os.path.exists(ppd):
         driver = ["-P", ppd]
     else:
-        raise RemoteError("The Ricoh SP 1xx driver is not installed on this "
-                          "computer (there is no %s): run ./install.sh "
-                          "first." % ppd)
+        raise RemoteError(_(
+            "The Ricoh SP 1xx driver is not installed on this computer "
+            "(there is no %s): run ./install.sh first.") % ppd)
     host, port = server["host"], server["port"]
     unique = name != local_queue_name(server)  # print dialogs show -D
     _lpadmin(["-p", name, "-E", "-v",
               printer_uri(host, port, server["queue"], "ricohnet"),
               *driver, "-D", label(server, unique),
-              "-L", "Print server " + address_of(host, port),
+              "-L", _("Print server ") + address_of(host, port),
               "-o", "printer-is-shared=false"], run)
     return name
 
@@ -397,7 +404,7 @@ class StatusService:
         path = kind + ("?fresh=1" if fresh else "")
         data = self._call("GET", path).get("data")
         return data if isinstance(data, dict) else \
-            {"error": "The print server sent no data."}
+            {"error": _("The print server sent no data.")}
 
     def set(self, values, pin):
         """Change settings ({name: value}): the tool's {"ok": true} or
@@ -413,7 +420,7 @@ class StatusService:
         if pin is not None:
             # A PIN is printable ASCII; http.client cannot send all else.
             if not (pin.isascii() and pin.isprintable()):
-                raise Refused("pin_wrong", "Wrong PIN.")
+                raise Refused("pin_wrong", _("Wrong PIN."))
             headers["X-Ricoh-PIN"] = pin
         data = None
         if body is not None:
@@ -431,25 +438,27 @@ class StatusService:
         except urllib.error.URLError as e:  # connecting failed
             raise self._unreachable(e.reason) from None
         except TimeoutError:
-            raise RemoteError("The print server's status service at %s does "
-                              "not answer." % self.where) from None
+            raise RemoteError(_(
+            "The print server's status service at %s does not answer.")
+            % self.where) from None
         except (OSError, http.client.HTTPException) as e:
-            raise RemoteError("The print server's status service at %s did "
-                              "not answer properly (%s)."
-                              % (self.where, e)) from None
+            raise RemoteError(_(
+            "The print server's status service at %s did not answer properly "
+            "(%s).") % (self.where, e)) from None
         try:
             obj = json.loads(text)
         except (ValueError, RecursionError):
             obj = None
         if not isinstance(obj, dict):
             if status == 404:  # something else answers on that port
-                raise Unavailable("The print server's live status service is "
-                                  "not there.")
-            raise RemoteError("The print server's status service sent an "
-                              "answer that is not JSON.")
+                raise Unavailable(_(
+                "The print server's live status service is not there."))
+            raise RemoteError(_(
+            "The print server's status service sent an answer that is not "
+            "JSON."))
         if not 200 <= status < 300:
             raise Refused(obj.get("code") or "",
-                          obj.get("error") or "HTTP %d" % status)
+                          obj.get("error") or _("HTTP %d") % status)
         return obj
 
     def _unreachable(self, reason):
@@ -458,13 +467,13 @@ class StatusService:
             # the service is not set up (postmarketOS's does).
             return Unavailable(NO_SERVICE % (self.host, self.port))
         if isinstance(reason, socket.gaierror):
-            return RemoteError("Unknown print server address: %s." % self.host)
+            return RemoteError(_("Unknown print server address: %s.") % self.host)
         if getattr(reason, "errno", None) in (errno.EHOSTUNREACH,
                                               errno.ENETUNREACH,
                                               errno.EHOSTDOWN):
-            return RemoteError("No route to the print server at %s. Is this "
-                               "computer on the same network?" % self.where)
-        return RemoteError("Cannot reach the print server's status service "
-                           "at %s (%s)." % (self.where,
-                                            getattr(reason, "strerror", None)
-                                            or reason))
+            return RemoteError(_(
+            "No route to the print server at %s. Is this computer on the same "
+            "network?") % self.where)
+        return RemoteError(_(
+        "Cannot reach the print server's status service at %s (%s).")
+        % (self.where, getattr(reason, "strerror", None) or reason))

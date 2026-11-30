@@ -36,6 +36,7 @@ fi
 
 missing=""
 command -v cups-config >/dev/null 2>&1 || missing="$missing cups-devel"
+command -v msgfmt >/dev/null 2>&1 || missing="$missing gettext"
 pkg-config --exists libusb-1.0 2>/dev/null || missing="$missing libusb1-devel"
 [ -e /usr/include/jbig.h ] || [ "$BUNDLE_JBIG" -eq 1 ] || missing="$missing jbigkit-devel"
 if [ -n "$missing" ]; then
@@ -43,9 +44,9 @@ if [ -n "$missing" ]; then
   if command -v dnf >/dev/null 2>&1; then
     echo "Install with: sudo dnf install gcc make$missing"
   elif command -v apt-get >/dev/null 2>&1; then
-    echo "Install with: sudo apt-get install build-essential libcups2-dev libusb-1.0-0-dev libjbig-dev"
+    echo "Install with: sudo apt-get install build-essential libcups2-dev libusb-1.0-0-dev libjbig-dev gettext"
   elif command -v apk >/dev/null 2>&1; then
-    echo "Install with: doas apk add build-base cups-dev libusb-dev python3"
+    echo "Install with: doas apk add build-base cups-dev libusb-dev python3 gettext"
   fi
   exit 1
 fi

@@ -1,6 +1,7 @@
 build/
 ppd/out/
 __pycache__/
+gui/ricoh_monitor/locale/
 *.pyc
 # Unpacked vendor binaries and IDA databases: never distribute
 re/extracted/

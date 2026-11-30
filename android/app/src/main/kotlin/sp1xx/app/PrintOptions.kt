@@ -23,22 +23,10 @@ data class PrintOptions(
     ) + listOfNotNull(capture?.let { "capture=$it" } ?: file?.let { "file=$it" })
 
     companion object {
-        val HALFTONES = listOf(
-            "Photo" to "Photo (smooth greys)",
-            "Text" to "Text (fine detail)",
-            "Graphics" to "Graphics (line screen)",
-            "Diffusion" to "Error diffusion",
-            "Threshold" to "Black and white only",
-        )
+        val HALFTONES = listOf("Photo", "Text", "Graphics", "Diffusion", "Threshold")
         val MEDIA_TYPES = listOf(
-            "PlainAndRecycle" to "Plain & Recycled",
-            "Plain" to "Plain",
-            "Recycle" to "Recycled",
-            "Thin" to "Thin",
-            "Thick1" to "Thick",
-            "Thick" to "Heavy (card stock)",
-            "Envelope" to "Envelope",
-            "Transparency" to "Transparency",
+            "PlainAndRecycle", "Plain", "Recycle", "Thin", "Thick1", "Thick",
+            "Envelope", "Transparency",
         )
     }
 }

@@ -10,10 +10,11 @@ import shutil
 import subprocess
 
 from .device import DeviceError
+from .i18n import _
 
 # What the ricoh2 backend offers (sane-ricoh2(5)), used when the device's
 # option list cannot be read.
-RICOH2_OPTIONS = {"mode": (["Color", "Gray"], "Color"),
+RICOH2_OPTIONS = {"mode": ([_("Color"), _("Gray")], _("Color")),
                   "resolution": (["300", "600"], "300")}
 
 # Resolutions offered when a backend gives a range instead of a list.
@@ -56,16 +57,17 @@ def sane_env(hosts, environ=None):
 def _run(args, timeout, env=None):
     exe = scanimage_path()
     if not exe:
-        raise ScanError("scanimage was not found. Install SANE (the "
-                        "sane-backends package) to scan.")
+        raise ScanError(_(
+            "scanimage was not found. Install SANE (the sane-backends "
+            "package) to scan."))
     try:
         return subprocess.run([exe] + args, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=timeout,
                               env=env)
     except OSError as e:
-        raise ScanError("Cannot run scanimage: %s" % e)
+        raise ScanError(_("Cannot run scanimage: %s") % e)
     except subprocess.TimeoutExpired:
-        raise ScanError("scanimage did not answer in time.")
+        raise ScanError(_("scanimage did not answer in time."))
 
 
 # ------------------------------------------------------------- discovery
@@ -113,7 +115,7 @@ def list_scanners(timeout=60, env=None):
 def label(s):
     text = ("%s %s" % (s.get("vendor", ""), s.get("model", ""))).strip()
     text = text or s["name"]
-    return "%s on %s" % (text, s["host"]) if s.get("host") else text
+    return _("%s on %s") % (text, s["host"]) if s.get("host") else text
 
 
 def same_host(a, b):
@@ -266,14 +268,16 @@ def error_message(stderr, code):
     lines = [l.strip() for l in re.split(r"[\r\n]+", stderr or "")
              if l.strip() and not l.strip().startswith("Progress:")]
     msg = re.sub(r"^scanimage:\s*", "", lines[-1]) if lines else \
-        "scanimage stopped with status %s." % code
+        _("scanimage stopped with status %s.") % code
     low = msg.lower()
     if "busy" in low:
-        return ("The scanner is busy (printing, copying or used by another "
-                "program). Try again when the printer is idle. (%s)" % msg)
+        return _(
+            "The scanner is busy (printing, copying or used by another "
+            "program). Try again when the printer is idle. (%s)") % msg
     if low.startswith("open of device"):
-        return ("Cannot open the scanner (%s). Check that the printer is on, "
-                "then press Find to look for it again." % msg)
+        return _(
+            "Cannot open the scanner (%s). Check that the printer is on, "
+            "then press Find to look for it again.") % msg
     return msg
 
 
@@ -321,7 +325,7 @@ def read_pnm(path, device=None):
     with open(path, "rb") as f:
         head = f.read(4096)
         if len(head) < 2 or head[:1] != b"P" or head[1:2] not in b"456":
-            raise ScanError("The scanner did not return an image.")
+            raise ScanError(_("The scanner did not return an image."))
         magic = head[:2].decode()
         need = 3 if magic == "P4" else 4
         tokens, pos = [], 0
@@ -331,30 +335,31 @@ def read_pnm(path, device=None):
             if head[pos:pos + 1] == b"#":
                 end = head.find(b"\n", pos)
                 if end < 0:
-                    raise ScanError("Bad image header from the scanner.")
+                    raise ScanError(_("Bad image header from the scanner."))
                 pos = end + 1
                 continue
             start = pos
             while pos < len(head) and not head[pos:pos + 1].isspace():
                 pos += 1
             if start == pos:
-                raise ScanError("Bad image header from the scanner.")
+                raise ScanError(_("Bad image header from the scanner."))
             tokens.append(head[start:pos])
         pos += 1  # the single whitespace byte before the data
         try:
             width, height = int(tokens[1]), int(tokens[2])
             maxval = int(tokens[3]) if need == 4 else 1
         except ValueError:
-            raise ScanError("Bad image header from the scanner.")
+            raise ScanError(_("Bad image header from the scanner."))
         if width <= 0 or height <= 0 or maxval > 255:
-            raise ScanError("Unsupported image from the scanner (%dx%d, "
-                            "maxval %d)." % (width, height, maxval))
+            raise ScanError(_(
+            "Unsupported image from the scanner (%dx%d, maxval %d).")
+            % (width, height, maxval))
         bpl = (width + 7) // 8 if magic == "P4" else \
             width * (3 if magic == "P6" else 1)
         available = os.fstat(f.fileno()).st_size - pos
         rows = min(height, max(0, available) // bpl)
         if rows == 0:
-            raise ScanError("The scanner returned no image data.")
+            raise ScanError(_("The scanner returned no image data."))
         f.seek(pos)
         data = bytearray(rows * bpl)
         f.readinto(data)
@@ -366,8 +371,8 @@ def read_pnm(path, device=None):
 # ----------------------------------------------------------------- files
 
 # (extension, label); availability of the Qt writers is checked by the panel.
-FORMATS = [("png", "PNG image"), ("jpg", "JPEG image"),
-           ("tif", "TIFF image"), ("pdf", "PDF document")]
+FORMATS = [("png", _("PNG image")), ("jpg", _("JPEG image")),
+           ("tif", _("TIFF image")), ("pdf", _("PDF document"))]
 
 _ALIASES = {"jpeg": "jpg", "tiff": "tif"}
 

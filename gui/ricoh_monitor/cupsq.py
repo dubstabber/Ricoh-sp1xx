@@ -3,13 +3,14 @@ import os
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
+from .i18n import _
 
 try:
     import cups  # pycups
 except ImportError:  # pragma: no cover - optional
     cups = None
 
-STATE_NAMES = {3: "Idle", 4: "Printing", 5: "Stopped"}
+STATE_NAMES = {3: _("Idle"), 4: _("Printing"), 5: _("Stopped")}
 
 # Driver options the utility exposes as per-user defaults (lpoptions).
 DRIVER_OPTIONS = ("PageSize", "MediaType", "InputSlot", "Resolution", "Duplex",
@@ -125,8 +126,8 @@ def jobs(queue, which="not-completed", limit=50):
     return sorted(out, key=lambda a: -a["job-id"])
 
 
-JOB_STATES = {3: "Pending", 4: "Held", 5: "Printing", 6: "Stopped",
-              7: "Cancelled", 8: "Aborted", 9: "Completed"}
+JOB_STATES = {3: _("Pending"), 4: _("Held"), 5: _("Printing"), 6: _("Stopped"),
+              7: _("Cancelled"), 8: _("Aborted"), 9: _("Completed")}
 
 
 def cancel_job(job_id):

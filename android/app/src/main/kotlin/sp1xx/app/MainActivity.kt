@@ -178,10 +178,8 @@ class MainActivity : Activity() {
         val device = usb.deviceList.values.firstOrNull(Printer::isPrinter)
         when {
             device == null && Session.server != null -> showServer()
-            device == null -> showMessage("No printer connected",
-                "Connect the printer to this device with a USB OTG cable or adapter " +
-                    "and switch it on, or print through a print server (Print server… below).",
-                "offline", null)
+            device == null -> showMessage(getString(R.string.no_printer_connected),
+                getString(R.string.no_printer_connected_detail), "offline", null)
             usb.hasPermission(device) -> Session.connect(device)
             denied -> showDenied()
             pending == null -> askPermission(device)
@@ -190,17 +188,15 @@ class MainActivity : Activity() {
 
     private fun askPermission(device: UsbDevice) {
         pending = device
-        showMessage("Allow access to the printer",
-            "Android asks whether this app may use the printer. Tick \"Use by default\" " +
-                "so it does not ask again next time.", "busy", null)
+        showMessage(getString(R.string.allow_printer_access),
+            getString(R.string.allow_printer_access_detail), "busy", null)
         val intent = Intent(ACTION_PERMISSION).setPackage(packageName)
         val flags = PendingIntent.FLAG_MUTABLE // the system adds the device and the answer
         usb.requestPermission(device, PendingIntent.getBroadcast(this, 0, intent, flags))
     }
 
-    private fun showDenied() = showMessage("No access to the printer",
-        "Android did not allow the app to use the printer. Tap Retry, or unplug and " +
-            "reconnect it, and allow access.", "offline", "Retry")
+    private fun showDenied() = showMessage(getString(R.string.no_printer_access),
+        getString(R.string.no_printer_access_detail), "offline", getString(R.string.retry))
 
     /** Brings the screen in line with [Session]. */
     private fun render() {
@@ -212,25 +208,25 @@ class MainActivity : Activity() {
         when {
             p != null && shownGeneration != Session.generation -> { // newly connected
                 shownGeneration = Session.generation
-                if (scanning) showMessage("Scanning…", "", "busy", null) else refreshAll()
+                if (scanning) showMessage(getString(R.string.scanning), "", "busy", null) else refreshAll()
             }
-            p != null && scanning -> showMessage("Scanning…", "", "busy", null)
+            p != null && scanning -> showMessage(getString(R.string.scanning), "", "busy", null)
             p != null && shownScan -> refreshLater(500) // a scan ended
             p != null && shownPrint && Session.op == null -> { // a job ended: the log shows it
                 refreshLater(3000)
                 refreshLater(30000)
             }
-            p == null && Session.connecting != null -> showMessage("Connecting…", "", "busy", null)
+            p == null && Session.connecting != null -> showMessage(getString(R.string.connecting), "", "busy", null)
             p == null && Session.connectError != null && usb.deviceList.values.any(Printer::isPrinter) -> {
                 shownGeneration = -1
-                showMessage("Cannot open the printer", Session.connectError!!, "error", "Retry")
+                showMessage(getString(R.string.cannot_open_printer), Session.connectError!!, "error", getString(R.string.retry))
             }
             p == null && shownGeneration != -1 -> { // it was connected
                 shownGeneration = -1
                 clearDetails()
                 if (Session.server != null) showServer()
-                else showMessage("Printer disconnected", "Connect the printer again to see its status.",
-                    "offline", null)
+                else showMessage(getString(R.string.printer_disconnected),
+                    getString(R.string.printer_disconnected_detail), "offline", null)
             }
             p == null && Session.server != null && usb.deviceList.values.none(Printer::isPrinter) ->
                 showServer()
@@ -240,7 +236,8 @@ class MainActivity : Activity() {
             }
         }
         if (p != null) shownServer = false
-        serverButton.text = Session.server?.let { "Print server: ${it.address}" } ?: "Print server…"
+        serverButton.text = Session.server?.let { getString(R.string.print_server_address, it.address) }
+            ?: getString(R.string.print_server_action)
         settingsButton.isEnabled = Session.route() != null && Session.op == null
         shownScan = scanning
         shownPrint = Session.op?.kind == Session.Kind.PRINT
@@ -305,11 +302,12 @@ class MainActivity : Activity() {
     private fun showStatus(st: JSONObject) {
         val error = st.optString("error")
         if (error.isNotEmpty()) {
-            showMessage("Cannot read the printer status", error, "offline", "Retry")
+            showMessage(getString(R.string.cannot_read_printer_status), error, "offline", getString(R.string.retry))
             return
         }
-        showMessage(st.str("title").ifEmpty { "?" }, st.str("detail").replace("\\n", "\n"),
-            st.str("severity").ifEmpty { "info" }, "Refresh")
+        showMessage(PrinterText.of(this, st.str("title")).ifEmpty { "?" },
+            PrinterText.of(this, st.str("detail")).replace("\\n", "\n"),
+            st.str("severity").ifEmpty { "info" }, getString(R.string.refresh))
         showLiveDetails(st)
     }
 
@@ -319,11 +317,13 @@ class MainActivity : Activity() {
     private fun showInfo(info: JSONObject) {
         infoBox.removeAllViews()
         val fields = info.optJSONArray("fields") ?: return
-        val name = "${info.optString("model")}  ·  serial ${info.optString("serial")}"
+        val name = getString(R.string.printer_model_serial,
+            info.optString("model"), info.optString("serial"))
         header.text = name
         for (i in 0 until fields.length()) {
             val f = fields.optJSONArray(i) ?: continue
-            infoBox.addView(row(f.optString(0), f.optString(1)))
+            infoBox.addView(row(PrinterText.of(this, f.optString(0)),
+                PrinterText.of(this, f.optString(1))))
         }
     }
 
@@ -332,7 +332,7 @@ class MainActivity : Activity() {
         val list = c.optJSONArray("counters") ?: return
         for (i in 0 until list.length()) {
             val o = list.optJSONObject(i) ?: continue
-            countersBox.addView(row(o.optString("label"), o.optLong("value").toString()))
+            countersBox.addView(row(PrinterText.of(this, o.optString("label")), o.optLong("value").toString()))
         }
     }
 
@@ -340,21 +340,22 @@ class MainActivity : Activity() {
         jobsBox.removeAllViews()
         val error = log.optString("error")
         if (error.isNotEmpty()) {
-            jobsBox.addView(text("Cannot read the job log: $error", 14f))
+            jobsBox.addView(text(getString(R.string.cannot_read_job_log, error), 14f))
             return
         }
         val jobs = log.optJSONArray("jobs")
         if (jobs == null || jobs.length() == 0) {
-            jobsBox.addView(text("No jobs recorded.", 14f))
+            jobsBox.addView(text(getString(R.string.no_jobs_recorded), 14f))
             return
         }
         for (i in 0 until jobs.length()) {
             val j = jobs.optJSONObject(i) ?: continue
             val pages = j.optInt("pages")
+            val pageText = resources.getQuantityString(R.plurals.page_count, pages, pages)
             jobsBox.addView(row(
-                j.optString("file").ifEmpty { "(no name)" },
-                "${j.optString("status")} · $pages page${if (pages == 1) "" else "s"}\n" +
-                    "${j.optString("date")} · ${j.optString("user")}"))
+                j.optString("file").ifEmpty { getString(R.string.no_name) },
+                getString(R.string.job_log_entry, PrinterText.of(this, j.optString("status")), pageText,
+                    j.optString("date"), j.optString("user"))))
         }
     }
 
@@ -380,53 +381,55 @@ class MainActivity : Activity() {
         val live = Session.live
         val liveStatus = live?.status
         shownServer = true
-        header.text = "${s.modelName} (print server)"
+        header.text = getString(R.string.model_print_server, s.modelName)
         val extra = ArrayList<String>()
-        if (live?.busy == "scanning") extra += "The scanner is in use."
+        if (live?.busy == "scanning") extra += getString(R.string.scanner_in_use)
         if (live != null && live.available && liveStatus == null)
             live.state?.optJSONObject("status")?.str("error")?.takeIf { it.isNotEmpty() }
-                ?.let { extra += "Live status: $it" }
+                ?.let { extra += getString(R.string.live_status_error, it) }
         when {
             st != null && (st.queueProblem || liveStatus == null) -> {
                 val (title, detail, severity) = st.describe(s)
-                showMessage(title, detail, severity, "Refresh")
+                showMessage(title, detail, severity, getString(R.string.refresh))
                 if (liveStatus != null) showLiveDetails(liveStatus)
                 else {
                     tonerBar.progress = st.toner.coerceIn(0, 100)
                     tonerText.text = when {
-                        st.tonerText.isNotEmpty() && st.toner >= 0 -> "${st.toner} % · ${st.tonerText}"
+                        st.tonerText.isNotEmpty() && st.toner >= 0 -> getString(R.string.toner_percent_and_text, st.toner, PrinterText.of(this, st.tonerText))
                         st.toner >= 0 -> "${st.toner} %"
-                        else -> "unknown"
+                        else -> getString(R.string.unknown)
                     }
                     paperText.text = "—"
                     counterText.text = "—"
-                    updated.text = "Updated " + DateFormat.getTimeInstance().format(Date())
+                    updated.text = getString(R.string.updated_at, DateFormat.getTimeInstance().format(Date()))
                 }
                 addDetail(extra)
             }
             st == null && error != null -> { // CUPS (printing) is not reachable
-                showMessage("Cannot reach the print server", error, "offline", "Retry") // names the address
+                showMessage(getString(R.string.cannot_reach_print_server), error, "offline", getString(R.string.retry)) // names the address
                 if (liveStatus != null) showLiveDetails(liveStatus)
                 addDetail(extra)
             }
             liveStatus != null -> {
                 showStatus(liveStatus)
-                if (st != null && st.queued > 0) extra += "${st.queued} job${if (st.queued == 1) "" else "s"} on the server"
-                extra += "Through the print server at ${s.address}"
+                if (st != null && st.queued > 0) extra += resources.getQuantityString(
+                R.plurals.server_job_count, st.queued, st.queued)
+                extra += getString(R.string.through_print_server, s.address)
                 addDetail(extra)
             }
-            else -> showMessage("Connecting to the print server…", s.address, "busy", null)
+            else -> showMessage(getString(R.string.connecting_to_print_server), s.address, "busy", null)
         }
         infoBox.removeAllViews()
-        infoBox.addView(row("Print server", s.address))
-        infoBox.addView(row("Printer queue", s.queue))
+        infoBox.addView(row(getString(R.string.print_server), s.address))
+        infoBox.addView(row(getString(R.string.printer_queue), s.queue))
         val fields = live?.info?.optJSONArray("fields")
         if (fields != null) for (i in 0 until fields.length()) {
             val f = fields.optJSONArray(i) ?: continue
-            infoBox.addView(row(f.optString(0), f.optString(1)))
-        } else (st?.model ?: s.model).takeIf { it.isNotEmpty() }?.let { infoBox.addView(row("Driver", it)) }
+            infoBox.addView(row(PrinterText.of(this, f.optString(0)),
+                PrinterText.of(this, f.optString(1))))
+        } else (st?.model ?: s.model).takeIf { it.isNotEmpty() }?.let { infoBox.addView(row(getString(R.string.driver), it)) }
         val missing = when {
-            live == null -> "Reading…"
+            live == null -> getString(R.string.reading)
             !live.available -> live.note
             else -> null
         }
@@ -445,13 +448,15 @@ class MainActivity : Activity() {
         val toner = st.optJSONObject("toner")
         val percent = toner?.optInt("percent", -1) ?: -1
         tonerBar.progress = if (percent >= 0) percent else 0
-        tonerText.text = toner?.str("text").orEmpty().ifEmpty { "unknown" }
+        tonerText.text = PrinterText.of(this, toner?.str("text").orEmpty())
+            .ifEmpty { getString(R.string.unknown) }
         val paper = st.optJSONObject("paper")
         paperText.text = listOfNotNull(paper?.str("size"), paper?.str("type"))
-            .filter { it.isNotEmpty() }.joinToString(", ").ifEmpty { "—" }
+            .filter { it.isNotEmpty() }.map { PrinterText.of(this, it) }
+            .joinToString(", ").ifEmpty { "—" }
         val total = st.optJSONObject("counters")?.optLong("total", -1) ?: -1
-        counterText.text = if (total >= 0) "$total pages" else "—"
-        updated.text = "Updated " + DateFormat.getTimeInstance().format(Date())
+        counterText.text = if (total >= 0) resources.getQuantityString(R.plurals.page_count, total.toInt(), total) else "—"
+        updated.text = getString(R.string.updated_at, DateFormat.getTimeInstance().format(Date()))
     }
 
     /** More lines under the status card's detail. */
@@ -470,10 +475,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, dp(8), pad, 0)
         }
-        box.addView(text("Print through a computer or phone that has the printer and shares " +
-            "it (server-setup.sh of the Linux driver). Enter its address, for example " +
-            "192.168.88.7. The app prepares each job as for USB, with all its settings, " +
-            "and sends it there.", 14f))
+        box.addView(text(getString(R.string.server_dialog_intro), 14f))
         val edit = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true
@@ -483,15 +485,15 @@ class MainActivity : Activity() {
         box.addView(edit)
         val result = text("", 14f)
         box.addView(result)
-        val builder = AlertDialog.Builder(this).setTitle("Print server").setView(box)
-            .setPositiveButton("Connect", null).setNegativeButton("Cancel", null)
-        if (current != null) builder.setNeutralButton("Remove", null)
+        val builder = AlertDialog.Builder(this).setTitle(R.string.print_server).setView(box)
+            .setPositiveButton(R.string.connect, null).setNegativeButton(R.string.cancel, null)
+        if (current != null) builder.setNeutralButton(R.string.remove, null)
         val dialog = builder.create()
         dialog.setOnShowListener {
             val connect = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             connect.setOnClickListener {
                 connect.isEnabled = false
-                result.text = "Connecting…"
+                result.text = getString(R.string.connecting)
                 val address = edit.text.toString()
                 Thread {
                     val found = runCatching { PrintServer.find(address) }
@@ -504,7 +506,7 @@ class MainActivity : Activity() {
                             Session.setServer(list[0])
                             dialog.dismiss()
                         } else {
-                            AlertDialog.Builder(this).setTitle("Which printer?")
+                            AlertDialog.Builder(this).setTitle(R.string.which_printer)
                                 .setItems(list.map { "${it.queue} (${it.modelName})" }.toTypedArray()) { _, i ->
                                     Session.setServer(list[i])
                                     dialog.dismiss()
@@ -578,13 +580,13 @@ class MainActivity : Activity() {
         actionButton = Button(this).apply { setOnClickListener { onAction() } }
         column.addView(actionButton, LinearLayout.LayoutParams(-2, -2))
         serverButton = Button(this).apply {
-            text = "Print server…"
+            text = getString(R.string.print_server_action)
             isAllCaps = false
             setOnClickListener { serverDialog() }
         }
         column.addView(serverButton, LinearLayout.LayoutParams(-2, -2))
         settingsButton = Button(this).apply {
-            text = "Printer settings…"
+            text = getString(R.string.printer_settings_action)
             isAllCaps = false
             setOnClickListener { SettingsDialog(this@MainActivity).show() }
         }
@@ -595,32 +597,32 @@ class MainActivity : Activity() {
         scanPanel = ScanPanel(this)
         column.addView(scanPanel.view)
 
-        column.addView(section("Toner"))
+        column.addView(section(getString(R.string.toner)))
         tonerBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         column.addView(tonerBar, LinearLayout.LayoutParams(-1, dp(24)))
         tonerText = text("—", 15f)
         column.addView(tonerText)
 
-        column.addView(section("Paper (tray setting)"))
+        column.addView(section(getString(R.string.paper_tray_setting)))
         paperText = text("—", 15f)
         column.addView(paperText)
-        column.addView(section("Page counter"))
+        column.addView(section(getString(R.string.page_counter)))
         counterText = text("—", 15f)
         column.addView(counterText)
 
-        column.addView(section("Printer information"))
+        column.addView(section(getString(R.string.printer_information)))
         infoBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(infoBox)
-        column.addView(section("Counters"))
+        column.addView(section(getString(R.string.counters)))
         countersBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(countersBox)
-        column.addView(section("Job log (stored in the printer)"))
+        column.addView(section(getString(R.string.job_log_stored)))
         jobsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(jobsBox)
 
         updated = text("", 13f).apply { setPadding(0, dp(16), 0, 0) }
         column.addView(updated)
-        column.addView(text("Two-sided printing comes next.", 13f))
+        column.addView(text(getString(R.string.two_sided_next), 13f))
 
         val scroll = ScrollView(this).apply { addView(column) }
         if (Build.VERSION.SDK_INT >= 30) {
@@ -631,7 +633,7 @@ class MainActivity : Activity() {
                 insets
             }
         }
-        showMessage("Looking for the printer…", "", "busy", null)
+        showMessage(getString(R.string.looking_for_printer), "", "busy", null)
         return scroll
     }
 

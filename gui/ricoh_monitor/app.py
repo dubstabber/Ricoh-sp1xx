@@ -8,7 +8,8 @@ import traceback
 
 import shiboken6
 
-from PySide6.QtCore import (QObject, QRunnable, QSize, Qt, QThreadPool,
+from PySide6.QtCore import (QLibraryInfo, QLocale, QObject, QRunnable,
+                            QSize, Qt, QThreadPool, QTranslator,
                             QTimer, Signal, Slot)
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QWidget)
 
 from . import __version__, cupsq, device, remote, scanpanel
+from .i18n import _
+from .printer_text import translate as printer_text
 
 REFRESH_MS = 5000
 SERVICE_RETRY_S = 60  # a print server without the status service: ask again
@@ -193,11 +196,11 @@ class TonerGauge(QWidget):
     def show_toner(self, toner):
         pct = toner.get("percent", -1) if toner else -1
         state = toner.get("state", "unknown") if toner else "unknown"
-        text = toner.get("text", "") if toner else ""
+        text = printer_text(toner.get("text", "")) if toner else ""
         if pct is None or pct < 0:
             self.bar.setValue(0)
-            self.bar.setFormat({"empty": "Empty", "low": "Almost empty"}
-                               .get(state, "Unknown"))
+            self.bar.setFormat({"empty": _("Empty"), "low": _("Almost empty")}
+                               .get(state, _("Unknown")))
         else:
             self.bar.setValue(pct)
             self.bar.setFormat(text or "%d %%" % pct)
@@ -205,8 +208,8 @@ class TonerGauge(QWidget):
         self.bar.setStyleSheet(
             "QProgressBar { text-align: center; font-weight: bold; }"
             "QProgressBar::chunk { background-color: %s; }" % color)
-        self.note.setText({"low": "Prepare a new print cartridge.",
-                           "empty": "Replace the print cartridge."}
+        self.note.setText({"low": _("Prepare a new print cartridge."),
+                           "empty": _("Replace the print cartridge.")}
                           .get(state, ""))
 
 
@@ -258,7 +261,7 @@ class ConfigDialog(QDialog):
 
     def __init__(self, parent, schema, values, model, read_only=None):
         super().__init__(parent)
-        self.setWindowTitle("Printer Configuration")
+        self.setWindowTitle(_("Printer Configuration"))
         self.schema = schema
         self.widgets = {}
         self.writable = schema.get("writes_enabled", False)
@@ -268,7 +271,7 @@ class ConfigDialog(QDialog):
         for s in schema.get("settings", []):
             if s.get("models") and cls not in s["models"]:
                 continue
-            groups.setdefault(s.get("group", "General"), []).append(s)
+            groups.setdefault(printer_text(s.get("group", _("General"))), []).append(s)
         for group, items in groups.items():
             page = QWidget()
             form = QFormLayout(page)
@@ -277,19 +280,19 @@ class ConfigDialog(QDialog):
                 if w is None:
                     continue
                 self.widgets[s["name"]] = (s, w)
-                label = s.get("label", s["name"])
+                label = printer_text(s.get("label", s["name"]))
                 if s.get("unit"):
-                    label += " (%s)" % s["unit"]
+                    label += " (%s)" % printer_text(s["unit"])
                 form.addRow(label + ":", w)
                 if s.get("help"):
-                    hint = QLabel(s["help"])
+                    hint = QLabel(printer_text(s["help"]))
                     hint.setWordWrap(True)
                     hint.setStyleSheet("color: palette(mid)")
                     form.addRow("", hint)
             tabs.addTab(page, group)
         if not groups:
-            tabs.addTab(QLabel("No settings are available for this model."),
-                        "Settings")
+            tabs.addTab(QLabel(_("No settings are available for this model.")),
+                        _("Settings"))
         # Baseline = what the widgets show now, so an untouched dialog has no
         # changes even if a value had to be clamped or was unknown.
         self.initial = {name: self._value(w)
@@ -303,9 +306,10 @@ class ConfigDialog(QDialog):
         self.buttons = buttons
         lay = QVBoxLayout(self)
         if not self.writable:  # read_only: why, from a print server
-            note = QLabel(read_only or "Read-only: writing to the printer is "
-                          "disabled (RICOH_DISABLE_WRITES=1). Use the "
-                          "printer's panel to change settings.")
+            note = QLabel(read_only or _(
+                "Read-only: writing to the printer is disabled "
+                "(RICOH_DISABLE_WRITES=1). Use the printer's panel to change "
+                "settings."))
             note.setWordWrap(True)
             note.setStyleSheet("color: #ef6c00")
             lay.addWidget(note)
@@ -333,10 +337,10 @@ class ConfigDialog(QDialog):
         elif kind == "enum":
             w = QComboBox()
             for v, label in s.get("choices", []):
-                w.addItem(label, v)
+                w.addItem(printer_text(label), v)
             idx = w.findData(value)
             if idx < 0 and value is not None:
-                w.addItem("Unknown (%s)" % value, value)
+                w.addItem(_("Unknown (%s)") % value, value)
                 idx = w.count() - 1
             if idx >= 0:
                 w.setCurrentIndex(idx)
@@ -441,21 +445,21 @@ def load_servers(prefs):
 # printer-state-reasons that the ipp backend shows on the local queue from
 # the print server's queue while it sends a job
 _REASONS = {
-    "media-empty": "Out of paper",
-    "media-jam": "Paper jam",
-    "media-needed": "Load the paper the job needs",
-    "cover-open": "Cover open",
-    "toner-low": "Toner low",
-    "toner-empty": "Toner empty",
-    "marker-supply-missing": "No toner cartridge",
-    "com.ricoh-flip-stack": "Turn the printed stack over, then press Start",
-    "com.ricoh-service-call": "Service call: the printer needs repair",
-    "connecting-to-device": "Connecting to the print server",
-    "cups-waiting-for-job-completed": "Waiting for the print server to "
-                                      "finish the job",
-    "paused": "Print queue paused",
-    "offline": "Printer offline",
-    "other": "Printer error",
+    "media-empty": _("Out of paper"),
+    "media-jam": _("Paper jam"),
+    "media-needed": _("Load the paper the job needs"),
+    "cover-open": _("Cover open"),
+    "toner-low": _("Toner low"),
+    "toner-empty": _("Toner empty"),
+    "marker-supply-missing": _("No toner cartridge"),
+    "com.ricoh-flip-stack": _("Turn the printed stack over, then press Start"),
+    "com.ricoh-service-call": _("Service call: the printer needs repair"),
+    "connecting-to-device": _("Connecting to the print server"),
+    "cups-waiting-for-job-completed": _(
+        "Waiting for the print server to finish the job"),
+    "paused": _("Print queue paused"),
+    "offline": _("Printer offline"),
+    "other": _("Printer error"),
 }
 
 
@@ -481,15 +485,15 @@ def queue_status(q):
         title = _reason_text(worst)
         sev = "error" if _rank(worst) == 3 else "warning"
     elif not q.accepting:
-        title, sev = "Not accepting jobs", "warning"
+        title, sev = _("Not accepting jobs"), "warning"
     elif q.state == 5:
-        title, sev = "Print queue paused", "warning"
+        title, sev = _("Print queue paused"), "warning"
     elif q.state == 4:
-        title, sev = "Printing", "busy"
+        title, sev = _("Printing"), "busy"
     elif worst:
         title, sev = _reason_text(worst), "info"
     else:
-        title, sev = "Print queue ready", "info"
+        title, sev = _("Print queue ready"), "info"
     lines = []
     for text in [q.state_message] + list(map(_reason_text, reasons)):
         if text and text != title and text not in lines:
@@ -498,17 +502,17 @@ def queue_status(q):
 
 
 # what the print server is busy with (its status service's "busy")
-_BUSY_TITLE = {"printing": "Printing on the print server",
-               "scanning": "Scanning on the print server"}
-_BUSY_LINE = {"printing": "The print server is printing.",
-              "scanning": "The print server's scanner is in use."}
+_BUSY_TITLE = {"printing": _("Printing on the print server"),
+               "scanning": _("Scanning on the print server")}
+_BUSY_LINE = {"printing": _("The print server is printing."),
+              "scanning": _("The print server's scanner is in use.")}
 
 
 def _data(d):
     """The tool's JSON from a print server; its {"error": ...} raised."""
     if "error" in d:
-        raise remote.RemoteError(d["error"] or "The print server could not "
-                                 "read the printer.")
+        raise remote.RemoteError(d["error"] or _(
+            "The print server could not read the printer."))
     return d
 
 
@@ -579,15 +583,15 @@ class PinDialog(QDialog):
         self.setMinimumWidth(380)
         lay = QVBoxLayout(self)
         text = QLabel(" ".join(filter(None, [
-            problem, "The PIN of the print server at %s (set there with "
-            "server-setup.sh --pin)." % host])))
+            problem, _("The PIN of the print server at %s (set there with "
+                       "server-setup.sh --pin).") % host])))
         text.setWordWrap(True)
         lay.addWidget(text)
         self.edit = QLineEdit()
         self.edit.setEchoMode(QLineEdit.Password)
         self.edit.setPlaceholderText("PIN")
         lay.addWidget(self.edit)
-        self.remember = QCheckBox("Remember on this computer")
+        self.remember = QCheckBox(_("Remember on this computer"))
         self.remember.setChecked(True)
         lay.addWidget(self.remember)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok |
@@ -616,14 +620,14 @@ class ServerDialog(QDialog):
     def __init__(self, win):
         super().__init__(win)
         self.win = win
-        self.setWindowTitle("Print server")
+        self.setWindowTitle(_("Print server"))
         lay = QVBoxLayout(self)
-        intro = QLabel(
+        intro = QLabel(_(
             "Print through a computer or phone that has the printer and "
             "shares it (server-setup.sh of this driver). Enter its address, "
             "for example 192.168.88.7. A printer for it is added to this "
             "computer, so every application can print to it with all the "
-            "driver's options.")
+            "driver's options."))
         intro.setWordWrap(True)
         lay.addWidget(intro)
         self.list = QListWidget()
@@ -631,7 +635,7 @@ class ServerDialog(QDialog):
         self.list.currentRowChanged.connect(self._picked)
         lay.addWidget(self.list)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Address:"))
+        row.addWidget(QLabel(_("Address:")))
         self.address = QLineEdit(win.server_address())
         self.address.setPlaceholderText("192.168.88.7")
         row.addWidget(self.address, 1)
@@ -641,9 +645,9 @@ class ServerDialog(QDialog):
         self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.result)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        self.connect_btn = buttons.addButton("Connect",
+        self.connect_btn = buttons.addButton(_("Connect"),
                                              QDialogButtonBox.ActionRole)
-        self.remove_btn = buttons.addButton("Remove",
+        self.remove_btn = buttons.addButton(_("Remove"),
                                             QDialogButtonBox.ActionRole)
         self.connect_btn.setDefault(True)
         self.connect_btn.clicked.connect(self.connect_server)
@@ -659,7 +663,7 @@ class ServerDialog(QDialog):
         self.list.clear()
         for i, s in enumerate(self.win.servers):
             self.list.addItem(server_label(s, self.win.servers))
-            self.list.item(i).setToolTip("Printer here: %s"
+            self.list.item(i).setToolTip(_("Printer here: %s")
                                          % (s.get("local") or "?"))
         self.list.setVisible(bool(self.win.servers))
         cur = (self.win.current() or {}).get("remote")
@@ -700,7 +704,7 @@ class ServerDialog(QDialog):
         if self.working:
             return
         address = self.address.text()
-        self._say("Connecting…", True)
+        self._say(_("Connecting…"), True)
         submit(lambda: remote.find_queues(address), self._found, self._say)
 
     def _found(self, found):
@@ -710,14 +714,14 @@ class ServerDialog(QDialog):
             items = ["%s (%s)" % (s["queue"], remote.model_name(s["model"]))
                      for s in found]
             item, ok = QInputDialog.getItem(
-                self, "Which printer?", "The print server shares these "
-                "printers:", items, 0, False)
+                self, _("Which printer?"),
+                _("The print server shares these printers:"), items, 0, False)
             if not ok or item not in items:
                 self._say("")
                 return
             found = [found[items.index(item)]]
         s = found[0]
-        self._say("Adding the printer for %s…" % remote.label(s), True)
+        self._say(_("Adding the printer for %s…") % remote.label(s), True)
         # The local queues of other printers keep their names: one of
         # another queue on this server would otherwise be pointed here.
         taken = [q.name for q in self.win.queues
@@ -739,18 +743,18 @@ class ServerDialog(QDialog):
             return
         name = s.get("local")
         if QMessageBox.question(
-                self, "Print server", "Remove the printer %s from this "
+                self, _("Print server"), _("Remove the printer %s from this "
                 "computer? Applications can then no longer print through "
-                "the print server at %s." % (name, remote.address_of(
+                "the print server at %s.") % (name, remote.address_of(
                     s["host"], s["port"]))) != QMessageBox.Yes:
             return
-        self._say("Removing %s…" % name, True)
+        self._say(_("Removing %s…") % name, True)
 
-        def removed(_):
+        def removed(_result):
             self.win.forget_server(s)
             if self._alive():
                 self._fill()
-                self._say("Removed the printer %s." % name)
+                self._say(_("Removed the printer %s.") % name)
         if name:
             submit(lambda: remote.remove_queue(name), removed, self._say)
         else:
@@ -790,31 +794,31 @@ class MainWindow(QMainWindow):
         central = QWidget()
         root = QVBoxLayout(central)
         top = QHBoxLayout()
-        top.addWidget(QLabel("Printer:"))
+        top.addWidget(QLabel(_("Printer:")))
         self.selector = QComboBox()
         self.selector.setMinimumWidth(320)
         self.selector.currentIndexChanged.connect(self.refresh)
         top.addWidget(self.selector, 1)
-        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn = QPushButton(_("Refresh"))
         self.refresh_btn.clicked.connect(self.discover)
         top.addWidget(self.refresh_btn)
-        server_btn = QPushButton("Print server…")
-        server_btn.setToolTip("Print and scan through a print server on "
-                              "the network")
+        server_btn = QPushButton(_("Print server…"))
+        server_btn.setToolTip(_(
+            "Print and scan through a print server on the network"))
         server_btn.clicked.connect(self.open_servers)
         top.addWidget(server_btn)
         root.addLayout(top)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._status_tab(), "Status")
-        self.tabs.addTab(self._joblog_tab(), "Job Log")
-        self.tabs.addTab(self._usertool_tab(), "User Tool")
-        self.tabs.addTab(self._defaults_tab(), "Print Defaults")
-        self.tabs.addTab(self._info_tab(), "System Info")
+        self.tabs.addTab(self._status_tab(), _("Status"))
+        self.tabs.addTab(self._joblog_tab(), _("Job Log"))
+        self.tabs.addTab(self._usertool_tab(), _("User Tool"))
+        self.tabs.addTab(self._defaults_tab(), _("Print Defaults"))
+        self.tabs.addTab(self._info_tab(), _("System Info"))
         self.scan_panel = scanpanel.ScanPanel()
         self.scan_panel.busy_changed.connect(self._scan_busy)
         self.scan_panel.server_busy = self._busy_on
-        self.tabs.addTab(self.scan_panel, "Scan")
+        self.tabs.addTab(self.scan_panel, _("Scan"))
         self.tabs.currentChanged.connect(self._tab_changed)
         root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
@@ -835,44 +839,44 @@ class MainWindow(QMainWindow):
         self.banner = StatusBanner()
         lay.addWidget(self.banner)
         grid = QGridLayout()
-        toner_box = QGroupBox("Toner")
+        toner_box = QGroupBox(_("Toner"))
         tl = QVBoxLayout(toner_box)
         self.toner = TonerGauge()
         tl.addWidget(self.toner)
         grid.addWidget(toner_box, 0, 0)
-        paper_box = QGroupBox("Paper (tray setting)")
+        paper_box = QGroupBox(_("Paper (tray setting)"))
         pf = QFormLayout(paper_box)
         self.paper_size = QLabel("—")
         self.paper_type = QLabel("—")
-        pf.addRow("Paper size:", self.paper_size)
-        pf.addRow("Paper type:", self.paper_type)
+        pf.addRow(_("Paper size:"), self.paper_size)
+        pf.addRow(_("Paper type:"), self.paper_type)
         grid.addWidget(paper_box, 0, 1)
-        counter_box = QGroupBox("Counter")
+        counter_box = QGroupBox(_("Counter"))
         cf = QFormLayout(counter_box)
         self.counter_total = QLabel("—")
-        cf.addRow("Total:", self.counter_total)
+        cf.addRow(_("Total:"), self.counter_total)
         grid.addWidget(counter_box, 1, 0)
-        queue_box = QGroupBox("Print queue (CUPS)")
+        queue_box = QGroupBox(_("Print queue (CUPS)"))
         qf = QFormLayout(queue_box)
         self.queue_name = ElidedLabel("—")
         self.queue_state = ElidedLabel("—")
         self.queue_driver = ElidedLabel("—")
         qbtn = QHBoxLayout()
-        self.pause_btn = QPushButton("Pause")
+        self.pause_btn = QPushButton(_("Pause"))
         self.pause_btn.clicked.connect(self.toggle_queue)
         qbtn.addWidget(self.pause_btn)
         qbtn.addStretch(1)
-        qf.addRow("Queue:", self.queue_name)
-        qf.addRow("State:", self.queue_state)
-        qf.addRow("Driver:", self.queue_driver)
+        qf.addRow(_("Queue:"), self.queue_name)
+        qf.addRow(_("State:"), self.queue_state)
+        qf.addRow(_("Driver:"), self.queue_driver)
         qf.addRow(qbtn)
         grid.addWidget(queue_box, 1, 1)
         lay.addLayout(grid)
-        lay.addWidget(QLabel("Active jobs:"))
-        self.jobs_table = table(["Job", "Name", "User", "State"])
+        lay.addWidget(QLabel(_("Active jobs:")))
+        self.jobs_table = table([_("Job"), _("Name"), _("User"), _("State")])
         lay.addWidget(self.jobs_table, 1)
         jb = QHBoxLayout()
-        cancel = QPushButton("Cancel selected job")
+        cancel = QPushButton(_("Cancel selected job"))
         cancel.clicked.connect(self.cancel_job)
         jb.addStretch(1)
         jb.addWidget(cancel)
@@ -882,14 +886,14 @@ class MainWindow(QMainWindow):
     def _joblog_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.addWidget(QLabel("Print log stored in the printer:"))
-        self.joblog_table = table(["No.", "User Name", "File Name", "Page(s)",
-                                   "Start Date", "Status"])
+        lay.addWidget(QLabel(_("Print log stored in the printer:")))
+        self.joblog_table = table([_("No."), _("User Name"), _("File Name"), _("Page(s)"),
+                                   _("Start Date"), _("Status")])
         lay.addWidget(self.joblog_table, 2)
-        lay.addWidget(QLabel("Recently completed CUPS jobs:"))
-        self.done_table = table(["Job", "Name", "User", "State"])
+        lay.addWidget(QLabel(_("Recently completed CUPS jobs:")))
+        self.done_table = table([_("Job"), _("Name"), _("User"), _("State")])
         lay.addWidget(self.done_table, 1)
-        b = QPushButton("Refresh log")
+        b = QPushButton(_("Refresh log"))
         b.clicked.connect(self.refresh_joblog)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -900,24 +904,24 @@ class MainWindow(QMainWindow):
     def _usertool_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lists = QGroupBox("List / Test Print")
+        lists = QGroupBox(_("List / Test Print"))
         ll = QHBoxLayout(lists)
         self.report_kind = QComboBox()
-        self.report_kind.addItem("Test Page", "test")
-        self.report_kind.addItem("Configuration Page", "config")
-        ll.addWidget(QLabel("List / Test:"))
+        self.report_kind.addItem(_("Test Page"), "test")
+        self.report_kind.addItem(_("Configuration Page"), "config")
+        ll.addWidget(QLabel(_("List / Test:")))
         ll.addWidget(self.report_kind, 1)
-        self.report_btn = QPushButton("Print")
+        self.report_btn = QPushButton(_("Print"))
         self.report_btn.clicked.connect(self.print_report)
         ll.addWidget(self.report_btn)
         lay.addWidget(lists)
 
-        conf = QGroupBox("Printer Configuration")
+        conf = QGroupBox(_("Printer Configuration"))
         cl = QVBoxLayout(conf)
-        cl.addWidget(QLabel(
+        cl.addWidget(QLabel(_(
             "Settings stored in the printer: energy saver, tray paper size "
-            "and type, I/O timeout, copy and registration settings."))
-        b = QPushButton("Printer Configuration…")
+            "and type, I/O timeout, copy and registration settings.")))
+        b = QPushButton(_("Printer Configuration…"))
         b.clicked.connect(self.open_config)
         row = QHBoxLayout()
         row.addWidget(b)
@@ -925,9 +929,9 @@ class MainWindow(QMainWindow):
         cl.addLayout(row)
         lay.addWidget(conf)
 
-        dup = QGroupBox("Two-sided printing")
+        dup = QGroupBox(_("Two-sided printing"))
         dl = QVBoxLayout(dup)
-        txt = QLabel(
+        txt = QLabel(_(
             "Choose “2-Sided Printing (manual)” in the print dialog. The "
             "printer prints all front sides and then waits (without an error "
             "light; this window comes to the front). Then:\n"
@@ -941,7 +945,7 @@ class MainWindow(QMainWindow):
             "4. Press Start. The back sides print in order.\n"
             "If a sheet is not picked up, the printer may cancel the job. "
             "Put the stack back the same way and print only the even pages "
-            "(Page Set: even, one-sided).")
+            "(Page Set: even, one-sided)."))
         txt.setWordWrap(True)
         dl.addWidget(txt)
         lay.addWidget(dup)
@@ -951,9 +955,9 @@ class MainWindow(QMainWindow):
     def _defaults_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        intro = QLabel("Your default print settings for the selected queue "
-                       "(saved with lpoptions; applications can still "
-                       "override them).")
+        intro = QLabel(_(
+            "Your default print settings for the selected queue (saved with "
+            "lpoptions; applications can still override them)."))
         intro.setWordWrap(True)
         lay.addWidget(intro)
         self.defaults_form = QFormLayout()
@@ -964,7 +968,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.defaults_note)
         row = QHBoxLayout()
         row.addStretch(1)
-        self.defaults_save = QPushButton("Save defaults")
+        self.defaults_save = QPushButton(_("Save defaults"))
         self.defaults_save.clicked.connect(self.save_defaults)
         row.addWidget(self.defaults_save)
         lay.addLayout(row)
@@ -974,10 +978,10 @@ class MainWindow(QMainWindow):
     def _info_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        box = QGroupBox("System Information")
+        box = QGroupBox(_("System Information"))
         self.info_form = QFormLayout(box)
         lay.addWidget(box)
-        box = QGroupBox("Counters")
+        box = QGroupBox(_("Counters"))
         self.counters_form = QFormLayout(box)
         lay.addWidget(box)
         lay.addStretch(1)
@@ -991,9 +995,9 @@ class MainWindow(QMainWindow):
             return
         self.tray = QSystemTrayIcon(dot_icon("#616161", 32), self)
         menu = QMenu()
-        show = QAction("Show", self)
+        show = QAction(_("Show"), self)
         show.triggered.connect(self.showNormal)
-        quit_ = QAction("Quit", self)
+        quit_ = QAction(_("Quit"), self)
         quit_.triggered.connect(QApplication.quit)
         menu.addAction(show)
         menu.addAction(quit_)
@@ -1074,7 +1078,7 @@ class MainWindow(QMainWindow):
         self._save_servers()
         self.select_next = entry_key({"remote": s})
         self.statusBar().showMessage(
-            "Added the printer %s: print to it from any application."
+            _("Added the printer %s: print to it from any application.")
             % s["local"], 10000)
         self.discover()
 
@@ -1191,7 +1195,7 @@ class MainWindow(QMainWindow):
             if gone():
                 fail(str(refused))
                 return
-            ask("Wrong PIN." if refused.code == "pin_wrong" else None)
+            ask(_("Wrong PIN.") if refused.code == "pin_wrong" else None)
 
         def ask(problem):
             got = PinDialog.ask(parent, host, problem)
@@ -1202,8 +1206,9 @@ class MainWindow(QMainWindow):
 
         def checked(hello):
             if not hello.get("writes"):  # no PIN set there, or disabled
-                fail(hello.get("writes_note") or "Changes need a PIN on the "
-                     "print server: run server-setup.sh --pin there.")
+                fail(hello.get("writes_note") or _(
+                "Changes need a PIN on the print server: run server-setup.sh "
+                "--pin there."))
             elif gone():
                 fail(None)
             else:
@@ -1271,9 +1276,9 @@ class MainWindow(QMainWindow):
             if p.get("remote"):
                 label = server_label(p["remote"], servers)
             elif p.get("serial"):
-                label += "  (serial %s)" % p["serial"]
+                label += _("  (serial %s)") % p["serial"]
             if not p.get("connected"):
-                label += " — not connected"
+                label += _(" — not connected")
             self.selector.addItem(dot_icon("#2e7d32" if p.get("connected")
                                            else "#9e9e9e"), label)
         self.selector.blockSignals(False)
@@ -1301,7 +1306,7 @@ class MainWindow(QMainWindow):
         self.gen += 1
         self.busy = None
         self.last_status = None
-        self._show_offline("Reading printer status…")
+        self._show_offline(_("Reading printer status…"))
         fill(self.joblog_table, [])
         self.refresh_status()
         self.refresh_queue()
@@ -1312,7 +1317,7 @@ class MainWindow(QMainWindow):
             self.refresh_info()
         if self.scan_panel.scanning() and (self.current() or {}).get(
                 "connected"):
-            self.banner.show_status("busy", "Scanning…")
+            self.banner.show_status("busy", _("Scanning…"))
         self.scan_panel.set_printer(self.current())
 
     def _tick(self):
@@ -1352,7 +1357,7 @@ class MainWindow(QMainWindow):
         if self.quitting:
             return
         if busy:
-            self.banner.show_status("busy", "Scanning…")
+            self.banner.show_status("busy", _("Scanning…"))
             return
         self.refresh_status()
         if self.tabs.currentIndex() == 1:
@@ -1370,7 +1375,7 @@ class MainWindow(QMainWindow):
     def _wait_for_scan(self, title):
         if self.scan_panel.scanning():
             QMessageBox.information(self, title,
-                                    "Wait until the scan has finished.")
+                                    _("Wait until the scan has finished."))
             return True
         return False
 
@@ -1385,30 +1390,28 @@ class MainWindow(QMainWindow):
         if self.tray and title is not None:
             self.tray.setIcon(dot_icon(SEVERITY_COLORS[severity], 32))
             self.tray.setToolTip("%s: %s" % (self.selector.currentText() or
-                                             "Printer", title))
+                                             _("Printer"), title))
 
     def refresh_status(self):
         p = self.current()
         if not p:
             if self.discover_error:
-                self._show_offline("Cannot look for printers",
+                self._show_offline(_("Cannot look for printers"),
                                    self.discover_error)
             else:
-                self._show_offline("No printer found",
-                                   "Connect the printer by USB and switch it "
-                                   "on, then press Refresh, or print "
-                                   "through a print server (Print "
-                                   "server…).")
+                self._show_offline(_("No printer found"), _(
+                "Connect the printer by USB and switch it on, then press "
+                "Refresh, or print through a print server (Print server…)."))
             return
         if not p.get("connected"):
             self.last_status = None
             if self.discover_error:
-                self._show_offline("Cannot look for printers",
+                self._show_offline(_("Cannot look for printers"),
                                    self.discover_error)
             else:
-                self._show_offline("Printer not connected",
-                                   "Check that the printer is switched on "
-                                   "and the USB cable is connected.")
+                self._show_offline(_("Printer not connected"), _(
+                "Check that the printer is switched on and the USB cable is "
+                "connected."))
             return
         if self.scan_panel.scanning():
             return
@@ -1429,9 +1432,9 @@ class MainWindow(QMainWindow):
             return
         self.busy = None
         if self.scan_panel.scanning():
-            return  # keep "Scanning…"; polled again when the scan ends
+            return  # keep _("Scanning…"); polled again when the scan ends
         self.last_status = None
-        self._show_offline("Cannot read printer status", msg)
+        self._show_offline(_("Cannot read printer status"), msg)
 
     def _refresh_server(self, p):
         """A print server's printer: its status service's reading, which it
@@ -1474,23 +1477,23 @@ class MainWindow(QMainWindow):
             return
         if isinstance(state, remote.RemoteError):
             self.last_status = None
-            self._show_offline("Cannot reach the print server", str(state))
+            self._show_offline(_("Cannot reach the print server"), str(state))
             return
         s = p["remote"]
         self.missing.pop(host, None)
         busy = state.get("busy")
         st = state.get("status")
-        lines = [_BUSY_LINE.get(busy), "Through the print server at %s"
+        lines = [_BUSY_LINE.get(busy), _("Through the print server at %s")
                  % remote.address_of(host, s["port"])]
         if not isinstance(st, dict) or not st or "error" in st:
             self.last_status = None
             error = st.get("error") if isinstance(st, dict) else None
             self._show_offline(
-                _BUSY_TITLE.get(busy, "Cannot read printer status"),
+                _BUSY_TITLE.get(busy, _("Cannot read printer status")),
                 "\n".join(filter(None, [error] + lines)),
                 "busy" if busy in _BUSY_TITLE else "offline")
             return
-        detail = "\n".join(filter(None, [st.get("detail")] + lines))
+        detail = "\n".join(filter(None, [printer_text(st.get("detail", ""))] + lines))
         self._show_status(dict(st, detail=detail), self.gen)
 
     def _show_queue_state(self, note):
@@ -1500,9 +1503,9 @@ class MainWindow(QMainWindow):
         self.last_status = None
         q = self.current_queue()
         if q is None:
-            self._show_offline("No live status", note + "\nNo printer on "
-                               "this computer prints to it: add it with "
-                               "Print server….")
+            self._show_offline(_("No live status"), note + "\n" + _(
+                "No printer on this computer prints to it: add it with Print "
+                "server…."))
             return
         sev, title, lines = queue_status(q)
         self._show_offline(title, "\n".join(lines + [note]), sev)
@@ -1521,8 +1524,9 @@ class MainWindow(QMainWindow):
         if self.scan_panel.scanning():
             return  # a reply from before the scan: polled again afterwards
         sev = st.get("severity", "info")
-        self.banner.show_status(sev, st.get("title", "?"),
-                                st.get("detail", ""))
+        title = printer_text(st.get("title", "?"))
+        detail = printer_text(st.get("detail", ""))
+        self.banner.show_status(sev, title, detail)
         # The printer waits for the stack to be turned over without an error
         # light, which is easy to miss: bring the instructions to the front.
         flip = st.get("code") == 102036
@@ -1534,20 +1538,20 @@ class MainWindow(QMainWindow):
         self.flip_shown = flip
         self.toner.show_toner(st.get("toner"))
         paper = st.get("paper") or {}
-        self.paper_size.setText(paper.get("size") or "—")
-        self.paper_type.setText(paper.get("type") or "—")
+        self.paper_size.setText(printer_text(paper.get("size", "")) or "—")
+        self.paper_type.setText(printer_text(paper.get("type", "")) or "—")
         counters = st.get("counters") or {}
         total = counters.get("total")
         self.counter_total.setText("—" if total is None else str(total))
         if self.tray:
             self.tray.setIcon(dot_icon(SEVERITY_COLORS.get(sev, "#616161"), 32))
             self.tray.setToolTip("%s: %s" % (self.selector.currentText(),
-                                             st.get("title", "")))
+                                             title))
             prev = self.last_status
             if prev and prev.get("code") != st.get("code") and \
                     sev in ("warning", "error", "service"):
-                self.tray.showMessage(st.get("title", "Printer"),
-                                      st.get("detail", "").replace("\\n", " "),
+                self.tray.showMessage(title,
+                                      detail.replace("\\n", " "),
                                       QSystemTrayIcon.Warning, 8000)
         self.last_status = st
 
@@ -1555,7 +1559,7 @@ class MainWindow(QMainWindow):
         q = self.current_queue()
         gen = self.gen
         if q is None:
-            self.queue_name.setText("No CUPS queue for this printer")
+            self.queue_name.setText(_("No CUPS queue for this printer"))
             self.queue_state.setText("—")
             self.queue_driver.setText("—")
             self.pause_btn.setEnabled(False)
@@ -1563,18 +1567,18 @@ class MainWindow(QMainWindow):
             fill(self.done_table, [])
             return
         self.pause_btn.setEnabled(not self.toggling)
-        self.queue_name.setText(q.name + (" (default)" if q.is_default else ""))
+        self.queue_name.setText(q.name + (_(" (default)") if q.is_default else ""))
         reasons = ", ".join(q.reasons)
         self.queue_state.setText(q.state_text + (" — " + reasons if reasons
                                                  else ""))
-        self.pause_btn.setText("Resume" if q.state == 5 else "Pause")
+        self.pause_btn.setText(_("Resume") if q.state == 5 else _("Pause"))
         if q.uses_new_driver:
             self.queue_driver.setText(q.make_model)
         else:
             self.queue_driver.setText(
-                "Old driver: " + q.make_model,
-                "%s\nReinstall the queue with the ricoh-sp1xx PPD to get all "
-                "options." % q.make_model)
+                _("Old driver: ") + q.make_model,
+                _("%s\nReinstall the queue with the ricoh-sp1xx PPD to get all "
+                  "options.") % q.make_model)
 
         def work():
             return (cupsq.jobs(q.name), cupsq.jobs(q.name, "completed", 20))
@@ -1604,7 +1608,7 @@ class MainWindow(QMainWindow):
             return
         if self.scan_panel.scanning():
             self.statusBar().showMessage(
-                "The printer's job log is read after the scan.", 5000)
+                _("The printer's job log is read after the scan."), 5000)
             return
         if p.get("remote") and self._missing(p):
             fill(self.joblog_table, [])
@@ -1617,7 +1621,7 @@ class MainWindow(QMainWindow):
         if not self._fresh(gen):
             return
         rows = [(e.get("number"), e.get("user"), e.get("file"),
-                 e.get("pages"), e.get("date"), e.get("status"))
+                 e.get("pages"), e.get("date"), printer_text(e.get("status", "")))
                 for e in (log or {}).get("jobs", [])]
         fill(self.joblog_table, rows)
 
@@ -1629,24 +1633,24 @@ class MainWindow(QMainWindow):
         s = (p or {}).get("remote")
         if s:
             q = self.current_queue()
-            rows = [("Print server", remote.address_of(s["host"], s["port"])),
-                    ("Queue there", s["queue"]),
-                    ("Printer here", q.name if q else
-                     "none: add it with Print server…")] + list(rows)
+            rows = [(_("Print server"), remote.address_of(s["host"], s["port"])),
+                    (_("Queue there"), s["queue"]),
+                    (_("Printer here"), q.name if q else
+                     _("none: add it with Print server…"))] + list(rows)
         for label, value in rows:
             v = QLabel(str(value))
             v.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            self.info_form.addRow(label + ":", v)
+            self.info_form.addRow(printer_text(label) + ":", v)
 
     def refresh_info(self):
         p = self.current()
         gen = self.gen
         self._info_rows(p)
         if not p or not p.get("connected"):
-            self.info_form.addRow(QLabel("Printer not connected."))
+            self.info_form.addRow(QLabel(_("Printer not connected.")))
             return
         if self.scan_panel.scanning():
-            self.info_form.addRow(QLabel("Read after the scan."))
+            self.info_form.addRow(QLabel(_("Read after the scan.")))
             return
         if p.get("remote") and self._missing(p):
             note = QLabel(self._missing(p))
@@ -1674,7 +1678,7 @@ class MainWindow(QMainWindow):
             p["serial"] = info.get("serial") or ""
         self._info_rows(p, info.get("fields", []))
         for c in counters.get("counters", []):
-            self.counters_form.addRow("%s:" % c.get("label"),
+            self.counters_form.addRow("%s:" % printer_text(c.get("label", "")),
                                       QLabel(str(c.get("value"))))
         if counters.get("error"):
             self.counters_form.addRow(QLabel(counters["error"]))
@@ -1687,7 +1691,7 @@ class MainWindow(QMainWindow):
             return
         name = q.name
         # Do what the button said (both commands are idempotent).
-        resume = self.pause_btn.text() == "Resume"
+        resume = self.pause_btn.text() == _("Resume")
         tool = "cupsenable" if resume else "cupsdisable"
         self.toggling = True
         self.pause_btn.setEnabled(False)
@@ -1704,15 +1708,16 @@ class MainWindow(QMainWindow):
             except (OSError, subprocess.TimeoutExpired) as e:
                 return str(e)
             if r.returncode != 0:
-                return (r.stderr.strip() or "Not permitted. You may need to "
-                        "be in the printer administration group.")
+                return (r.stderr.strip() or _(
+                    "Not permitted. You may need to be in the printer "
+                    "administration group."))
             return None
 
         def done(err):
             self.toggling = False
             self.pause_btn.setEnabled(True)
             if err:
-                QMessageBox.warning(self, "Print queue", err)
+                QMessageBox.warning(self, _("Print queue"), err)
             self._tick()
         submit(work, done, lambda m: done(m))
 
@@ -1724,18 +1729,18 @@ class MainWindow(QMainWindow):
         try:
             cupsq.cancel_job(job)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "Cancel job", str(e))
+            QMessageBox.warning(self, _("Cancel job"), str(e))
         self.refresh_queue()
 
     def print_report(self):
-        if self.reporting or self._wait_for_scan("Print"):
+        if self.reporting or self._wait_for_scan(_("Print")):
             return  # a second click would print it twice
         p = self.current()
         if not p or not p.get("connected"):
-            QMessageBox.information(self, "Print", "Connect the printer first.")
+            QMessageBox.information(self, _("Print"), _("Connect the printer first."))
             return
         if p.get("remote") and self._missing(p):
-            QMessageBox.warning(self, "Print", self._missing(p))
+            QMessageBox.warning(self, _("Print"), self._missing(p))
             return
         kind = self.report_kind.currentData()
         text = self.report_kind.currentText()
@@ -1747,31 +1752,31 @@ class MainWindow(QMainWindow):
             self.reporting = False
             self.report_btn.setEnabled(True)
             if warn and message:
-                QMessageBox.warning(self, "Print", message)
+                QMessageBox.warning(self, _("Print"), message)
             elif message:
                 self.statusBar().showMessage(message, 8000)
         self._write(p, lambda pin: src.report(kind, pin),
-                    lambda r: ended("%s sent to the printer." % text, False),
+                    lambda r: ended(_("%s sent to the printer.") % text, False),
                     lambda m: ended(m, True), self)
 
     def open_config(self):
-        if self._wait_for_scan("Printer Configuration"):
+        if self._wait_for_scan(_("Printer Configuration")):
             return
         p = self.current()
         if not p or not p.get("connected"):
-            QMessageBox.information(self, "Printer Configuration",
-                                    "Connect the printer first.")
+            QMessageBox.information(self, _("Printer Configuration"),
+                                    _("Connect the printer first."))
             return
         src = self.source(p)
         submit(src.config, lambda r: self._config_loaded(r, p, src),
-               lambda m: QMessageBox.warning(self, "Printer Configuration", m))
+               lambda m: QMessageBox.warning(self, _("Printer Configuration"), m))
 
     def _config_loaded(self, result, p, src):
         schema, values, note = result
         dlg = ConfigDialog(self, schema, values.get("values", {}),
                            p.get("model", ""), note)
         if p.get("remote"):
-            dlg.setWindowTitle("Printer Configuration (print server)")
+            dlg.setWindowTitle(_("Printer Configuration (print server)"))
 
         def apply(close):
             changes = dlg.changed_values()
@@ -1781,8 +1786,8 @@ class MainWindow(QMainWindow):
                 return
             dlg.set_busy(True)
 
-            def done(_):
-                self.statusBar().showMessage("Printer settings updated.", 6000)
+            def done(_result):
+                self.statusBar().showMessage(_("Printer settings updated."), 6000)
                 if not shiboken6.isValid(dlg):
                     return
                 dlg.set_busy(False)
@@ -1797,7 +1802,7 @@ class MainWindow(QMainWindow):
                     dlg.set_busy(False)
                 if m:
                     QMessageBox.warning(dlg if alive else self,
-                                        "Printer Configuration", m)
+                                        _("Printer Configuration"), m)
             self._write(p, lambda pin: src.set(changes, pin), done, fail, dlg)
         dlg.ok_clicked.connect(lambda: apply(True))
         dlg.apply_clicked.connect(lambda: apply(False))
@@ -1816,7 +1821,7 @@ class MainWindow(QMainWindow):
         self.defaults_widgets = {}
         self.queue_sig = (q.name, q.uses_new_driver) if q else None
         if q is None:
-            self.defaults_note.setText("No CUPS queue for this printer.")
+            self.defaults_note.setText(_("No CUPS queue for this printer."))
             return
 
         def work():
@@ -1844,12 +1849,12 @@ class MainWindow(QMainWindow):
             self.defaults_widgets[key] = box
             self.defaults_form.addRow(label + ":", box)
         if not q.uses_new_driver:
-            self.defaults_note.setText(
+            self.defaults_note.setText(_(
                 "This queue uses an older driver, so only its basic options "
                 "are shown. Install the ricoh-sp1xx PPD to get toner saving, "
-                "density, halftone and manual duplex options.")
+                "density, halftone and manual duplex options."))
         else:
-            self.defaults_note.setText("Queue: %s" % q.name)
+            self.defaults_note.setText(_("Queue: %s") % q.name)
         self.defaults_queue = q.name  # Save writes to the queue shown here
         self.queue_sig = (q.name, q.uses_new_driver)
         self.defaults_save.setEnabled(bool(self.defaults_widgets))
@@ -1862,9 +1867,9 @@ class MainWindow(QMainWindow):
         try:
             cupsq.set_user_defaults(name, values)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "Print defaults", str(e))
+            QMessageBox.warning(self, _("Print defaults"), str(e))
             return
-        self.statusBar().showMessage("Defaults saved for %s." % name, 6000)
+        self.statusBar().showMessage(_("Defaults saved for %s.") % name, 6000)
 
     def closeEvent(self, event):
         if self.tray and self.tray.isVisible() and \
@@ -1879,6 +1884,10 @@ def main(argv=None):
     app = QApplication(argv or sys.argv)
     app.setApplicationName("Ricoh SP 1xx Monitor")
     app.setDesktopFileName("ricoh-monitor")
+    qt_translator = QTranslator(app)
+    if qt_translator.load(QLocale(), "qtbase", "_",
+                          QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(qt_translator)
     win = MainWindow()
     app.aboutToQuit.connect(win.quitting_now)
     win.show()

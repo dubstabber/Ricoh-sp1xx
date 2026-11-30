@@ -30,7 +30,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection|navigation|touchscreen|colorMode|mcc|mnc|grammaticalGender"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode|fontScale|fontWeightAdjustment|navigation|touchscreen|colorMode|grammaticalGender"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>

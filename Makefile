@@ -1,7 +1,7 @@
 # Ricoh SP 110/111/112 series driver for Linux (CUPS) + status utility.
 #
-# Build dependencies (Fedora): cups-devel jbigkit-devel libusb1-devel
-#                     (Debian): libcups2-dev libjbig-dev libusb-1.0-0-dev
+# Build dependencies (Fedora): cups-devel jbigkit-devel libusb1-devel gettext
+#                     (Debian): libcups2-dev libjbig-dev libusb-1.0-0-dev gettext
 #     (Alpine, postmarketOS): cups-dev libusb-dev; jbigkit is not packaged,
 #                             build its source in: JBIG_DIR=.../libjbig
 # Runtime: ghostscript (cups-filters), python3-pyside6 for the utility,
@@ -15,6 +15,7 @@ WARN          := -Wall -Wextra -Wno-deprecated-declarations
 CPPFLAGS      ?=
 LDFLAGS       ?=
 INSTALL_STRIP ?= -s
+MSGFMT        ?= msgfmt
 
 CUPS_CONFIG   ?= cups-config
 PKG_CONFIG    ?= pkg-config
@@ -54,10 +55,16 @@ NETBACKEND := $(B)/ricohnet
 TOOL    := $(B)/ricoh-sp1xx
 ENCODER := $(B)/ddst-encode
 
-all: $(FILTER) $(BACKEND) $(NETBACKEND) $(TOOL) $(ENCODER) ppds
+all: $(FILTER) $(BACKEND) $(NETBACKEND) $(TOOL) $(ENCODER) ppds translations
 
 $(B):
 	mkdir -p $(B)
+
+LOCALE_PL := gui/ricoh_monitor/locale/pl/LC_MESSAGES/ricoh-monitor.mo
+translations: $(LOCALE_PL)
+$(LOCALE_PL): gui/po/pl.po
+	mkdir -p $(dir $@)
+	$(MSGFMT) --check -o $@ $<
 
 $(B)/%.o: src/%.c src/*.h | $(B)
 	$(CC) $(CPPFLAGS) $(DEFS) $(CUPS_CFLAGS) $(USB_CFLAGS) $(JBIG_CFLAGS) $(CFLAGS) $(WARN) -c -o $@ $<
@@ -147,6 +154,8 @@ install: all
 	install -m 0644 udev/60-ricoh-sp1xx.rules $(DESTDIR)$(UDEVDIR)/
 	install -d $(DESTDIR)$(DATADIR)/gui/ricoh_monitor
 	install -m 0644 gui/ricoh_monitor/*.py $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/
+	install -d $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/locale/pl/LC_MESSAGES
+	install -m 0644 $(LOCALE_PL) $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/locale/pl/LC_MESSAGES/
 	sed 's|/usr/share/ricoh-sp1xx/halftones|$(DATADIR)/halftones|' \
 	    tools/ricoh-sp1xx-import-halftones > $(DESTDIR)$(BINDIR)/ricoh-sp1xx-import-halftones
 	chmod 0755 $(DESTDIR)$(BINDIR)/ricoh-sp1xx-import-halftones
@@ -162,7 +171,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PPDDIR)/Ricoh-SP_*.ppd
 	-rmdir $(DESTDIR)$(PPDDIR) 2>/dev/null
 	rm -f $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/*.py
-	rm -rf $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/__pycache__
+	rm -rf $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/__pycache__ $(DESTDIR)$(DATADIR)/gui/ricoh_monitor/locale
 	rm -f $(DESTDIR)$(DATADIR)/halftones/*.HFT
 	-rmdir $(DESTDIR)$(DATADIR)/gui/ricoh_monitor $(DESTDIR)$(DATADIR)/gui \
 	    $(DESTDIR)$(DATADIR)/halftones $(DESTDIR)$(DATADIR) 2>/dev/null
@@ -173,6 +182,6 @@ uninstall:
 	rm -f $(DESTDIR)$(APPDIR)/ricoh-monitor.desktop
 
 clean:
-	rm -rf $(B) ppd/out
+	rm -rf $(B) ppd/out gui/ricoh_monitor/locale
 
-.PHONY: all fake ppds test install uninstall clean FORCE
+.PHONY: all fake ppds translations test install uninstall clean FORCE

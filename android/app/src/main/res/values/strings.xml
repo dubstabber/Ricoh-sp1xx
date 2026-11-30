@@ -1,4 +1,304 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SP 1xx Printer</string>
+    <string name="no_printer_connected">No printer connected</string>
+    <string name="no_printer_connected_detail">Connect the printer to this device with a USB OTG cable or adapter and switch it on, or print through a print server (Print server… below).</string>
+    <string name="allow_printer_access">Allow access to the printer</string>
+    <string name="allow_printer_access_detail">Android asks whether this app may use the printer. Tick "Use by default" so it does not ask again next time.</string>
+    <string name="no_printer_access">No access to the printer</string>
+    <string name="no_printer_access_detail">Android did not allow the app to use the printer. Tap Retry, or unplug and reconnect it, and allow access.</string>
+    <string name="retry">Retry</string>
+    <string name="scanning">Scanning…</string>
+    <string name="connecting">Connecting…</string>
+    <string name="cannot_open_printer">Cannot open the printer</string>
+    <string name="printer_disconnected">Printer disconnected</string>
+    <string name="printer_disconnected_detail">Connect the printer again to see its status.</string>
+    <string name="print_server_address">Print server: %1$s</string>
+    <string name="print_server_action">Print server…</string>
+    <string name="cannot_read_printer_status">Cannot read the printer status</string>
+    <string name="refresh">Refresh</string>
+    <string name="printer_model_serial">%1$s  ·  serial %2$s</string>
+    <string name="cannot_read_job_log">Cannot read the job log: %1$s</string>
+    <string name="no_jobs_recorded">No jobs recorded.</string>
+    <string name="no_name">(no name)</string>
+    <string name="job_log_entry">%1$s · %2$s\n%3$s · %4$s</string>
+    <plurals name="page_count">
+        <item quantity="one">%d page</item>
+        <item quantity="other">%d pages</item>
+    </plurals>
+    <string name="model_print_server">%1$s (print server)</string>
+    <string name="scanner_in_use">The scanner is in use.</string>
+    <string name="live_status_error">Live status: %1$s</string>
+    <string name="toner_percent_and_text">%1$d %% · %2$s</string>
+    <string name="unknown">unknown</string>
+    <string name="updated_at">Updated %1$s</string>
+    <string name="cannot_reach_print_server">Cannot reach the print server</string>
+    <plurals name="server_job_count">
+        <item quantity="one">%d job on the server</item>
+        <item quantity="other">%d jobs on the server</item>
+    </plurals>
+    <string name="through_print_server">Through the print server at %1$s</string>
+    <string name="connecting_to_print_server">Connecting to the print server…</string>
+    <string name="print_server">Print server</string>
+    <string name="printer_queue">Printer queue</string>
+    <string name="driver">Driver</string>
+    <string name="reading">Reading…</string>
+    <string name="total_pages">%1$d pages</string>
+    <string name="server_dialog_intro">Print through a computer or phone that has the printer and shares it (server-setup.sh of the Linux driver). Enter its address, for example 192.168.88.7. The app prepares each job as for USB, with all its settings, and sends it there.</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+    <string name="remove">Remove</string>
+    <string name="which_printer">Which printer?</string>
+    <string name="printer_settings_action">Printer settings…</string>
+    <string name="toner">Toner</string>
+    <string name="paper_tray_setting">Paper (tray setting)</string>
+    <string name="page_counter">Page counter</string>
+    <string name="printer_information">Printer information</string>
+    <string name="counters">Counters</string>
+    <string name="job_log_stored">Job log (stored in the printer)</string>
+    <string name="two_sided_next">Two-sided printing comes next.</string>
+    <string name="looking_for_printer">Looking for the printer…</string>
+
+    <string name="reading_printer_settings">Reading the printer\'s settings…</string>
+    <string name="printer_settings_server">Printer settings (print server)</string>
+    <string name="printer_settings">Printer settings</string>
+    <string name="save">Save</string>
+    <string name="close">Close</string>
+    <string name="printer_not_connected">The printer is not connected.</string>
+    <string name="cannot_read_settings">Cannot read the settings: %1$s</string>
+    <string name="printer_pages">Printer pages</string>
+    <string name="print_test_page">Print test page</string>
+    <string name="print_configuration_page">Print configuration page</string>
+    <string name="changes_need_pin">Changes need a PIN on the print server: run server-setup.sh --pin there.</string>
+    <string name="settings_read_only">This printer\'s settings can only be read here.</string>
+    <string name="server_changes_need_pin">Changes go through the print server and need its PIN.</string>
+    <string name="unknown_value">Unknown (%1$d)</string>
+    <string name="setting_not_reported">The printer did not report this setting.</string>
+    <string name="invalid_setting_value">%1$s: this value cannot be used.</string>
+    <string name="nothing_changed">Nothing changed.</string>
+    <string name="saving">Saving…</string>
+    <plurals name="saved_settings">
+        <item quantity="one">Saved (%d setting).</item>
+        <item quantity="other">Saved (%d settings).</item>
+    </plurals>
+    <string name="sending">Sending…</string>
+    <string name="report_sent">%1$s: sent to the printer.</string>
+    <string name="change_not_confirmed">The printer did not confirm the change.</string>
+    <string name="wrong_pin">Wrong PIN.</string>
+    <string name="remember_device">Remember on this device</string>
+    <string name="server_pin_explanation">The print server\'s PIN (set there with server-setup.sh --pin).</string>
+    <string name="wait_for_job_or_scan">Wait until the print job or scan has finished.</string>
+    <string name="printer_route_changed">The printer changed (plugged in or out): close this and open it again.</string>
+    <string name="no_print_server_setup">No print server is set up.</string>
+
+    <string name="print">Print</string>
+    <string name="print_intro">Share a PDF, photos or a text file to SP 1xx Printer, or choose one here. You can also print a test page.</string>
+    <string name="choose_file">Choose file…</string>
+    <string name="all_pages_hint">All (or e.g. 1-3, 5)</string>
+    <string name="all_pages_keyword">all</string>
+    <string name="pages">Pages</string>
+    <string name="scale">Scale</string>
+    <string name="orientation">Orientation</string>
+    <string name="bold_text">Bold text</string>
+    <string name="size">Size</string>
+    <string name="margins">Margins</string>
+    <string name="font">Font</string>
+    <string name="text_size">Text size</string>
+    <string name="file_header">File name and page numbers at the top</string>
+    <string name="last_page_first">Last page first</string>
+    <string name="preview_first_page">Preview of the first page to print</string>
+    <string name="paper_size">Paper size</string>
+    <string name="quality">Quality</string>
+    <string name="halftone">Halftone</string>
+    <string name="paper_type">Paper type</string>
+    <string name="copies">Copies</string>
+    <string name="toner_save">Toner save</string>
+    <string name="stop_now">Stop now</string>
+    <string name="stopping">Stopping…</string>
+    <string name="cancelling">Cancelling…</string>
+    <string name="starting">Starting…</string>
+    <string name="preparing_page">Preparing page %1$d of %2$d…</string>
+    <string name="preparing_copies">Preparing copies and back sides…</string>
+    <string name="sending_to_server">Sending to the print server… (%1$d of %2$d KB)</string>
+    <string name="on_print_server">On the print server</string>
+    <string name="stopping_sent">Stopping… (%1$d KB sent)</string>
+    <string name="cancelling_after_page">Cancelling after this page… (%1$d KB sent). Tap Stop now to stop at once.</string>
+    <string name="preparing_sending_page">Preparing and sending page %1$d of %2$d… (%3$d KB sent)</string>
+    <string name="finishing_sent">Finishing… (%1$d KB sent)</string>
+    <string name="shared_text">Shared text</string>
+    <string name="no_file_picker">This device has no file picker: share the file to SP 1xx Printer instead.</string>
+    <string name="opening">Opening…</string>
+    <string name="cannot_open_document">Cannot open the document: %1$s</string>
+    <string name="preparing_document_pages">%1$s: preparing the pages…</string>
+    <string name="password_protected_name">“%1$s” is protected by a password.</string>
+    <string name="password">Password</string>
+    <string name="show_password">Show password</string>
+    <string name="password_needed">Password needed</string>
+    <string name="password_dialog_message">“%1$s” is protected. Enter its password to print it.</string>
+    <string name="open">Open</string>
+    <string name="not_opened_password">Not opened: “%1$s” needs its password.</string>
+    <string name="checking">Checking…</string>
+    <string name="enter_password">Enter the password.</string>
+    <string name="wrong_password_retry">Wrong password. Try again.</string>
+    <string name="pdf_settings">PDF settings</string>
+    <string name="photo_settings">Photo settings</string>
+    <string name="text_settings">Text settings</string>
+    <string name="document_has_no_pages">the document has no pages</string>
+    <string name="cannot_prepare_pages">%1$s: cannot prepare the pages: %2$s</string>
+    <string name="ready_document">Ready: %1$s (%2$s)</string>
+    <string name="printing_all_pages">Printing all pages.</string>
+    <string name="printing_selected_pages">Printing pages %1$s.</string>
+    <string name="printing_selected_pages_reversed">Printing pages %1$s, last page first.</string>
+    <string name="printing_all_pages_reversed">Printing all pages, last page first.</string>
+    <string name="preview">Preview</string>
+    <string name="preview_page">Preview of page %1$d, the first to print</string>
+    <string name="android_test_page">Android test page</string>
+    <string name="minimum_margin">Minimum (4.6 mm)</string>
+    <string name="margin_mm">%1$d mm</string>
+    <string name="points">%1$d pt</string>
+    <string name="page_range_invalid">“%1$s” is not a page or a range such as 2-5.</string>
+    <string name="pages_numbered_from_one">Pages are numbered from 1.</string>
+    <string name="document_page_limit">This document has %1$s.</string>
+    <string name="page_range_order">“%1$s”: put the lower page number first.</string>
+    <string name="no_pages_chosen">No pages chosen.</string>
+
+    <string name="scan">Scan</string>
+    <string name="scan_instructions">Put the page face down on the glass, aligned with the corner mark, and close the lid.</string>
+    <string name="grey">Grey</string>
+    <string name="colour">Colour</string>
+    <string name="mode">Mode</string>
+    <string name="resolution">Resolution</string>
+    <string name="save_as">Save as</string>
+    <string name="share">Share</string>
+    <string name="starting_scanner">Starting the scanner…</string>
+    <string name="scanning_percent">Scanning… %1$d %%</string>
+    <string name="share_scan">Share the scan</string>
+    <string name="scan_saved">Saved to %1$s/SP 1xx Printer (%2$d × %3$d pixels, %4$d dpi).</string>
+    <string name="folder_documents">Documents</string>
+    <string name="folder_pictures">Pictures</string>
+    <string name="cannot_create_file">Cannot create %1$s.</string>
+    <string name="cannot_write_file">Cannot write %1$s.</string>
+
+    <string name="cancelled">Cancelled.</string>
+    <string name="sent_to_printer">Sent to the printer (%1$s).</string>
+    <string name="printing_failed">Printing failed: %1$s</string>
+    <string name="unknown_error">unknown error</string>
+    <string name="captured_pages">Captured (%1$s).</string>
+    <string name="printed_through_server">Printed through the print server (%1$s).</string>
+    <string name="sent_to_server">Sent to the print server (%1$s). %2$s</string>
+    <string name="scan_cancelled">Scan cancelled.</string>
+    <string name="scanning_failed">Scanning failed: %1$s</string>
+    <string name="cancelled_job_ended">Cancelled. The job has ended on the printer.</string>
+    <string name="cancelled_job_cleared">Cancelled. The printer has cleared the job.</string>
+    <string name="notification_printing">Printing %1$s</string>
+    <string name="notification_leftover">Part of an earlier job is still on the printer: press Stop on the printer</string>
+    <string name="leftover_message">Cancelled. The printer took no more data, so part of the job is still on it: press Stop on the printer to clear it (the app then ends the job there).</string>
+    <string name="leftover_hint"> Part of the job is still on the printer: press Stop on the printer to clear it (the app then ends the job there).</string>
+    <string name="notification_channel">Printing and scanning</string>
+    <string name="working">Working…</string>
+
+    <string name="sending_to_print_server">Sending to the print server</string>
+    <string name="printing_page">Printing page %1$d of %2$d</string>
+    <string name="finishing">Finishing</string>
+    <string name="preparing">Preparing</string>
+    <string name="cannot_read_document">Cannot read the document: %1$s</string>
+    <string name="pdf_password_open_app">the PDF is protected by a password. Open it with SP 1xx Printer to enter the password and print it.</string>
+    <string name="waiting_for_scan">Waiting for a scan to finish</string>
+    <string name="waiting_current_job">Waiting for the current job</string>
+    <string name="no_server_any_more">No print server is set up in SP 1xx Printer any more.</string>
+    <string name="waiting_leftover">Waiting: part of an earlier job is still on the printer. Press Stop on the printer.</string>
+    <string name="connecting_printer">Connecting to the printer</string>
+    <string name="printer_not_connected_retry">The printer is not connected. Connect it by USB and print again.</string>
+    <string name="open_app_allow_printer">Open SP 1xx Printer once and allow it to use the printer.</string>
+    <string name="cannot_open_printer_period">Cannot open the printer.</string>
+    <string name="maximum_copies">The printer makes at most %1$d copies of a job.</string>
+    <string name="printing_generic">Printing</string>
+    <string name="printing_failed_generic">Printing failed.</string>
+    <string name="no_usb_access">No USB access: open the SP 1xx Printer app</string>
+    <string name="print_server_description">Print server %1$s</string>
+
+    <string name="pdf_encryption_cannot_removed">the PDF\'s encryption cannot be removed here</string>
+    <string name="bold_copy_page_count">the bold copy has %1$d pages, not %2$d</string>
+    <string name="bold_unreadable_parts">The text could not be made bold: parts of the PDF could not be read. The original prints.</string>
+    <string name="no_text_to_bold">This PDF has no text to make bold (scanned pages are pictures, and some PDFs draw their letters as shapes).</string>
+    <string name="some_text_not_bold">Some of the text could not be made bold.</string>
+    <string name="bold_failed">The text could not be made bold: %1$s. The original prints.</string>
+    <string name="bold_too_large">The text could not be made bold: the PDF is too large. The original prints.</string>
+    <string name="photo_no_dpi">The file does not say its resolution, so the photo is fitted to the page.</string>
+    <string name="photo_actual_size_crop">At %1$d dpi the photo is %2$d × %3$d mm, larger than the printable area: its edges are cut.</string>
+    <plurals name="photos_no_dpi">
+        <item quantity="one">%d of the photos does not say its resolution and is fitted to the page.</item>
+        <item quantity="other">%d of the photos do not say their resolution and are fitted to the page.</item>
+    </plurals>
+    <plurals name="photos_too_large">
+        <item quantity="one">%d of the photos is larger than the printable area at its own resolution: the edges are cut.</item>
+        <item quantity="other">%d of the photos are larger than the printable area at their own resolution: the edges are cut.</item>
+    </plurals>
+    <string name="shared_text_empty">The shared text is empty.</string>
+    <string name="web_pages_browser">Web pages print from the browser\'s own Print menu.</string>
+    <string name="file_empty">The file is empty.</string>
+    <string name="only_first_file">Only the first file is printed.</string>
+    <string name="read_windows_1252">Read as Windows-1252 text (it is not UTF-8).</string>
+    <string name="unsupported_document">This is not a PDF, a photo or a text file.</string>
+    <string name="none_are_photos">None of these is a photo.</string>
+    <plurals name="items_not_photos">
+        <item quantity="one">%d item is not a photo and will be skipped.</item>
+        <item quantity="other">%d items are not photos and will be skipped.</item>
+    </plurals>
+    <plurals name="photo_count">
+        <item quantity="one">%d photo</item>
+        <item quantity="other">%d photos</item>
+    </plurals>
+    <string name="pdf_damaged">The PDF is damaged and cannot be opened (%1$s).</string>
+    <string name="wrong_password_or_damaged">Wrong password, or the PDF\'s encryption data is damaged.</string>
+    <string name="decrypted_pdf_cannot_read">The decrypted PDF cannot be read: %1$s</string>
+
+    <string-array name="orientation_labels">
+        <item>Auto</item>
+        <item>Portrait</item>
+        <item>Landscape</item>
+    </string-array>
+    <string-array name="pdf_scale_labels">
+        <item>Auto (100 % on matching paper)</item>
+        <item>Fit to printable area</item>
+        <item>Actual size (100 %)</item>
+    </string-array>
+    <string-array name="photo_size_labels">
+        <item>Fit to page</item>
+        <item>Fill the page (crop)</item>
+        <item>Actual size (by its dpi)</item>
+    </string-array>
+    <string-array name="bold_level_labels">
+        <item>Off</item>
+        <item>Slightly bolder</item>
+        <item>Bold</item>
+        <item>Extra bold</item>
+    </string-array>
+    <string-array name="font_labels">
+        <item>Monospace</item>
+        <item>Sans serif</item>
+        <item>Serif</item>
+    </string-array>
+    <string-array name="halftone_labels">
+        <item>Photo (smooth greys)</item>
+        <item>Text (fine detail)</item>
+        <item>Graphics (line screen)</item>
+        <item>Error diffusion</item>
+        <item>Black and white only</item>
+    </string-array>
+    <string-array name="media_type_labels">
+        <item>Plain &amp; Recycled</item>
+        <item>Plain</item>
+        <item>Recycled</item>
+        <item>Thin</item>
+        <item>Thick</item>
+        <item>Heavy (card stock)</item>
+        <item>Envelope</item>
+        <item>Transparency</item>
+    </string-array>
+    <string-array name="scan_format_labels">
+        <item>PNG image</item>
+        <item>JPEG image</item>
+        <item>PDF document</item>
+    </string-array>
 </resources>

@@ -86,14 +86,16 @@ object PageRanges {
      * The chosen pages of a [count]-page document as 0-based indexes, in
      * ascending order without repeats; blank or "all" means every page.
      */
-    fun parse(text: String, count: Int): IntArray {
+    fun parse(text: String, count: Int, context: android.content.Context? = null): IntArray {
         val t = text.trim().replace(Regex("\\s*[-–]\\s*"), "-")
-        if (t.isEmpty() || t.equals("all", ignoreCase = true)) return IntArray(count) { it }
+        val all = context?.getString(R.string.all_pages_keyword) ?: "all"
+        if (t.isEmpty() || t.equals(all, ignoreCase = true)) return IntArray(count) { it }
         val chosen = sortedSetOf<Int>()
         for (part in t.split(Regex("[,;\\s]+"))) {
             if (part.isEmpty()) continue
             val m = Regex("^(\\d*)(-?)(\\d*)$").matchEntire(part)
-                ?: throw Error("“$part” is not a page or a range such as 2-5.")
+                ?: throw Error(context?.getString(R.string.page_range_invalid, part)
+                    ?: "“$part” is not a page or a range such as 2-5.")
             val (a, dash, b) = m.destructured
             if (a.isEmpty() && b.isEmpty() && dash.isEmpty()) continue
             val from = if (a.isEmpty()) 1 else a.toIntOrNull() ?: Int.MAX_VALUE
@@ -102,13 +104,19 @@ object PageRanges {
                 b.isEmpty() -> count
                 else -> b.toIntOrNull() ?: Int.MAX_VALUE
             }
-            if (from < 1 || to < 1) throw Error("Pages are numbered from 1.")
-            if (from > count || to > count)
-                throw Error("This document has $count page${if (count == 1) "" else "s"}.")
-            if (from > to) throw Error("“$part”: put the lower page number first.")
+            if (from < 1 || to < 1) throw Error(context?.getString(R.string.pages_numbered_from_one)
+                ?: "Pages are numbered from 1.")
+            if (from > count || to > count) {
+                val pages = context?.resources?.getQuantityString(R.plurals.page_count, count, count)
+                    ?: "$count page${if (count == 1) "" else "s"}"
+                throw Error(context?.getString(R.string.document_page_limit, pages)
+                    ?: "This document has $pages.")
+            }
+            if (from > to) throw Error(context?.getString(R.string.page_range_order, part)
+                ?: "“$part”: put the lower page number first.")
             for (p in from..to) chosen += p - 1
         }
-        if (chosen.isEmpty()) throw Error("No pages chosen.")
+        if (chosen.isEmpty()) throw Error(context?.getString(R.string.no_pages_chosen) ?: "No pages chosen.")
         return chosen.toIntArray()
     }
 

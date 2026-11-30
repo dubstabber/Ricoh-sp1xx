@@ -27,7 +27,8 @@ data class Styles(
 }
 
 /** A document shared or opened to print; its files are in [dir]. */
-sealed class Document(val name: String, val dir: File, val note: String) {
+sealed class Document(context: Context, val name: String, val dir: File, val note: String) {
+    protected val context = context.applicationContext
     /** Pages with this paper and these settings (lays text out: worker thread). */
     abstract fun pageCount(paper: Paper, styles: Styles): Int
 
@@ -41,8 +42,8 @@ sealed class Document(val name: String, val dir: File, val note: String) {
      * [password] opens [file] through Android's renderer; files decrypted by
      * [PdfDecryptor] need none.
      */
-    class Pdf(name: String, dir: File, note: String, val file: File, val pages: Int, private val password: String?) :
-        Document(name, dir, note) {
+    class Pdf(context: Context, name: String, dir: File, note: String, val file: File, val pages: Int, private val password: String?) :
+        Document(context, name, dir, note) {
         private val bolded = HashMap<Int, File>()      // bold copies made, by level
         private val boldNotes = HashMap<Int, String>() // what to tell about them (why one failed, say)
 
@@ -74,37 +75,35 @@ sealed class Document(val name: String, val dir: File, val note: String) {
                     val plain = File(dir, "plain.pdf")
                     if (!plain.exists()) when (val r = PdfDecryptor.decrypt(file, password ?: "", plain)) {
                         PdfDecryptor.Result.Decrypted -> {}
-                        PdfDecryptor.Result.WrongPassword -> throw IOException("the PDF's encryption cannot be removed here")
+                        PdfDecryptor.Result.WrongPassword -> throw IOException(context.getString(R.string.pdf_encryption_cannot_removed))
                         is PdfDecryptor.Result.Unsupported -> throw IOException(r.reason)
                     }
                     PdfBold.make(plain, strength, out)
                 }
                 if (stats.shows == 0) { // nothing changed: the original prints
                     out.delete()
-                    boldNotes[level] = if (stats.unreadable > 0) "The text could not be made bold: parts of the PDF " +
-                        "could not be read. The original prints."
-                    else "This PDF has no text to make bold (scanned pages are pictures, and some PDFs draw " +
-                        "their letters as shapes)."
+                    boldNotes[level] = context.getString(if (stats.unreadable > 0)
+                        R.string.bold_unreadable_parts else R.string.no_text_to_bold)
                     return null
                 }
                 val n = PdfSource(out).use { it.pageCount }
-                if (n != pages) throw IOException("the bold copy has $n pages, not $pages")
-                if (stats.unreadable > 0) boldNotes[level] = "Some of the text could not be made bold."
+                if (n != pages) throw IOException(context.getString(R.string.bold_copy_page_count, n, pages))
+                if (stats.unreadable > 0) boldNotes[level] = context.getString(R.string.some_text_not_bold)
                 bolded[level] = out
                 return out
             } catch (e: Exception) {
                 out.delete()
-                boldNotes[level] = "The text could not be made bold: ${e.message ?: e}. The original prints."
+                boldNotes[level] = context.getString(R.string.bold_failed, e.message ?: e)
             } catch (_: OutOfMemoryError) {
                 out.delete()
-                boldNotes[level] = "The text could not be made bold: the PDF is too large. The original prints."
+                boldNotes[level] = context.getString(R.string.bold_too_large)
             }
             return null
         }
     }
 
-    class Photos(name: String, dir: File, note: String, val photos: List<Photo>) :
-        Document(name, dir, note) {
+    class Photos(context: Context, name: String, dir: File, note: String, val photos: List<Photo>) :
+        Document(context, name, dir, note) {
         override fun pageCount(paper: Paper, styles: Styles) = photos.size
         override fun open(paper: Paper, styles: Styles, maxImageSide: Int): PageSource =
             ImagesSource(photos, styles.photo, maxImageSide)
@@ -118,24 +117,24 @@ sealed class Document(val name: String, val dir: File, val note: String) {
             }
             val out = ArrayList<String>()
             if (photos.size == 1) {
-                if (noDpi == 1) out += "The file does not say its resolution, so the photo is fitted to the page."
+                if (noDpi == 1) out += context.getString(R.string.photo_no_dpi)
                 big.firstOrNull()?.let {
                     val mm = { px: Int -> (px * 25.4f / it.dpi).roundToInt() }
-                    out += "At ${it.dpi.roundToInt()} dpi the photo is ${mm(it.width)} × ${mm(it.height)} mm, " +
-                        "larger than the printable area: its edges are cut."
+                    out += context.getString(R.string.photo_actual_size_crop,
+                        it.dpi.roundToInt(), mm(it.width), mm(it.height))
                 }
             } else {
-                if (noDpi > 0) out += "$noDpi of the photos ${if (noDpi == 1) "does" else "do"} not say " +
-                    "${if (noDpi == 1) "its" else "their"} resolution and ${if (noDpi == 1) "is" else "are"} fitted to the page."
-                if (big.isNotEmpty()) out += "${big.size} of the photos ${if (big.size == 1) "is" else "are"} " +
-                    "larger than the printable area at ${if (big.size == 1) "its" else "their"} own resolution: " +
-                    "the edges are cut."
+                if (noDpi > 0) out += context.resources.getQuantityString(
+                    R.plurals.photos_no_dpi, noDpi, noDpi)
+                if (big.isNotEmpty()) out += context.resources.getQuantityString(
+                    R.plurals.photos_too_large, big.size, big.size)
             }
             return out.joinToString("\n")
         }
     }
 
-    class Text(name: String, dir: File, note: String, private val text: String) : Document(name, dir, note) {
+    class Text(context: Context, name: String, dir: File, note: String, private val text: String) :
+        Document(context, name, dir, note) {
         private var laidOut: TextPages? = null
 
         /** The text in pages, kept for the last paper and style used. */
@@ -184,9 +183,9 @@ object Documents {
         val decoded = TextFiles.decodeString(text)
         if (decoded.isBlank()) {
             dir.deleteRecursively()
-            throw IOException("The shared text is empty.")
+            throw IOException(context.getString(R.string.shared_text_empty))
         }
-        return Document.Text(title, dir, "", decoded)
+        return Document.Text(context, title, dir, "", decoded)
     }
 
     /** A new folder for one document; older ones go, except what a running job reads. */
@@ -209,14 +208,14 @@ object Documents {
         val first = uris.first()
         val type = (resolver.getType(first) ?: hint ?: "").lowercase()
         val name = displayName(context, first)
-        val onlyFirst = if (uris.size > 1) "Only the first file is printed." else ""
+        val onlyFirst = if (uris.size > 1) context.getString(R.string.only_first_file) else ""
         if (type == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)) {
             val f = File(dir, "document.pdf")
             copy(first, f)
             return openPdf(context, Locked(name, dir, onlyFirst, f))
         }
         if (type == "text/html" || name.endsWith(".html", true) || name.endsWith(".htm", true))
-            throw IOException("Web pages print from the browser's own Print menu.")
+            throw IOException(context.getString(R.string.web_pages_browser))
         var copied: File? = null // the first file, read once only (a share may be a one-shot stream)
         if (!type.startsWith("image/")) { // text, or a file of a vague type
             val f = File(dir, "first")
@@ -225,10 +224,10 @@ object Documents {
             val t = TextFiles.read(f)
             if (t != null) {
                 f.delete() // the text is in memory now
-                if (t.text.isBlank()) throw IOException("The file is empty.")
+                if (t.text.isBlank()) throw IOException(context.getString(R.string.file_empty))
                 val notes = listOf(onlyFirst,
-                    if (t.charset == "Windows-1252") "Read as Windows-1252 text (it is not UTF-8)." else "")
-                return Document.Text(name, dir, notes.filter { it.isNotEmpty() }.joinToString("\n"), t.text)
+                    if (t.charset == "Windows-1252") context.getString(R.string.read_windows_1252) else "")
+                return Document.Text(context, name, dir, notes.filter { it.isNotEmpty() }.joinToString("\n"), t.text)
             }
         }
         val photos = ArrayList<Photo>()
@@ -248,20 +247,23 @@ object Documents {
                 if (turned) o.outHeight else o.outWidth, if (turned) o.outWidth else o.outHeight)
         }
         if (photos.isEmpty())
-            throw IOException(if (uris.size == 1) "This is not a PDF, a photo or a text file." else "None of these is a photo.")
+            throw IOException(context.getString(if (uris.size == 1) R.string.unsupported_document else R.string.none_are_photos))
         val skipped = uris.size - photos.size
-        val note = if (skipped > 0) "$skipped item${if (skipped == 1) " is" else "s are"} not a photo and will be skipped." else ""
-        return Document.Photos(if (photos.size == 1) name else "${photos.size} photos", dir, note, photos)
+        val note = if (skipped > 0) context.resources.getQuantityString(
+            R.plurals.items_not_photos, skipped, skipped) else ""
+        val title = if (photos.size == 1) name else context.resources.getQuantityString(
+            R.plurals.photo_count, photos.size, photos.size)
+        return Document.Photos(context, title, dir, note, photos)
     }
 
     /** Opens a PDF that may be protected; [PasswordNeeded] if it needs a password. */
     private fun openPdf(context: Context, l: Locked): Document {
         try {
             val n = PdfSource(l.file).use { it.pageCount } // also files with an owner password only
-            return Document.Pdf(l.name, l.dir, l.note, l.file, n, null)
+            return Document.Pdf(context, l.name, l.dir, l.note, l.file, n, null)
         } catch (_: SecurityException) { // protected: below
         } catch (e: Exception) {
-            return openRefused(l, e as? IOException ?: IOException(e.message ?: e.toString(), e))
+            return openRefused(context, l, e as? IOException ?: IOException(e.message ?: e.toString(), e))
         }
         // Protected. An empty password still opens it if only its permissions are
         // protected and Android's renderer refused it anyway.
@@ -277,10 +279,10 @@ object Documents {
      * not handle (Acrobat's short keys) is decrypted here, other encryption
      * (certificates) explained, anything else reported as Android saw it.
      */
-    private fun openRefused(l: Locked, e: IOException): Document {
+    private fun openRefused(context: Context, l: Locked, e: IOException): Document {
         val plain = File(l.dir, "decrypted.pdf")
         when (val r = PdfDecryptor.decrypt(l.file, "", plain)) {
-            PdfDecryptor.Result.Decrypted -> return openDecrypted(l, plain)
+            PdfDecryptor.Result.Decrypted -> return openDecrypted(context, l, plain)
             // Android cannot read it even before a password: only our decryptor can check one
             PdfDecryptor.Result.WrongPassword -> throw PasswordNeeded(Locked(l.name, l.dir, l.note, l.file, platformChecks = false))
             is PdfDecryptor.Result.Unsupported -> throw if (r.encrypted) IOException(r.reason, e) else e
@@ -300,10 +302,10 @@ object Documents {
         if (platform && password.isNotEmpty()) {
             try {
                 val n = PdfSource(l.file, password = password).use { it.pageCount }
-                return Document.Pdf(l.name, l.dir, l.note, l.file, n, password)
+                return Document.Pdf(context, l.name, l.dir, l.note, l.file, n, password)
             } catch (_: SecurityException) { // a wrong password, or encryption Android cannot read
             } catch (e: IOException) {
-                refused = IOException("The PDF is damaged and cannot be opened (${e.message ?: e}).", e)
+                refused = IOException(context.getString(R.string.pdf_damaged, e.message ?: e), e)
             }
         }
         val plain = File(l.dir, "decrypted.pdf")
@@ -316,21 +318,21 @@ object Documents {
                 // no password tried yet: ask, Android's renderer may open it with one
                 platform && password.isEmpty() -> throw WrongPassword()
                 // Android refused this password and we cannot check it: wrong, or the file is damaged
-                platform && r.encrypted -> throw WrongPassword("Wrong password, or the PDF's encryption data is damaged.")
+                platform && r.encrypted -> throw WrongPassword(context.getString(R.string.wrong_password_or_damaged))
                 platform -> throw WrongPassword()
                 else -> throw IOException(r.reason)
             }
         }
-        return openDecrypted(l, plain)
+        return openDecrypted(context, l, plain)
     }
 
-    private fun openDecrypted(l: Locked, plain: File): Document {
+    private fun openDecrypted(context: Context, l: Locked, plain: File): Document {
         try {
             val n = PdfSource(plain).use { it.pageCount }
-            return Document.Pdf(l.name, l.dir, l.note, plain, n, null)
+            return Document.Pdf(context, l.name, l.dir, l.note, plain, n, null)
         } catch (e: Exception) {
             plain.delete()
-            throw IOException("The decrypted PDF cannot be read: ${e.message ?: e}", e)
+            throw IOException(context.getString(R.string.decrypted_pdf_cannot_read, e.message ?: e), e)
         }
     }
 

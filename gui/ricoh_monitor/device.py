@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from .i18n import _
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -35,19 +36,19 @@ def run(*args, serial=None, timeout=20):
         r = subprocess.run(cmd, capture_output=True, text=True,
                            timeout=timeout)
     except FileNotFoundError:
-        raise DeviceError("The ricoh-sp1xx tool is not installed.")
+        raise DeviceError(_("The ricoh-sp1xx tool is not installed."))
     except subprocess.TimeoutExpired:
-        raise DeviceError("The printer did not answer in time.")
+        raise DeviceError(_("The printer did not answer in time."))
     out = r.stdout.strip()
     data = None
     if out:
         try:
             data = json.loads(out)
         except json.JSONDecodeError:
-            raise DeviceError("Unexpected output from ricoh-sp1xx: %s" % out[:200])
+            raise DeviceError(_("Unexpected output from ricoh-sp1xx: %s") % out[:200])
     if r.returncode != 0:
         msg = (data or {}).get("error") if isinstance(data, dict) else None
-        raise DeviceError(msg or r.stderr.strip() or "ricoh-sp1xx failed (%d)"
+        raise DeviceError(msg or r.stderr.strip() or _("ricoh-sp1xx failed (%d)")
                           % r.returncode)
     return data
 

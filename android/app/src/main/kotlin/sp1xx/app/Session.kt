@@ -213,8 +213,8 @@ object Session {
         printer = null
         if (leftover != null) { // off or unplugged: a held job is no longer ours to end
             leftover = null
-            printMessage = if (printMessage == LEFTOVER_MESSAGE) "Cancelled."
-            else printMessage.removeSuffix(LEFTOVER_HINT)
+            printMessage = if (printMessage == leftoverMessage()) app.getString(R.string.cancelled)
+            else printMessage.removeSuffix(leftoverHint())
         }
         if (p != null) usb.execute { p.close() }
         updateBusy()
@@ -262,15 +262,16 @@ object Session {
                 updateBusy()
                 val base = result.fold({ r ->
                     when (r.code) {
-                        0 -> "Sent to the printer (${r.pages} page${if (r.pages == 1L) "" else "s"})."
-                        1 -> "Cancelled." + if (r.message.isEmpty()) "" else " ${r.message}"
-                        else -> "Printing failed: ${r.message.ifEmpty { "unknown error" }}"
+                        0 -> app.getString(R.string.sent_to_printer, pageCount(r.pages))
+                        1 -> app.getString(R.string.cancelled) + if (r.message.isEmpty()) "" else " ${r.message}"
+                        else -> app.getString(R.string.printing_failed,
+                            r.message.ifEmpty { app.getString(R.string.unknown_error) })
                     }
-                }, { "Printing failed: ${it.message ?: it}" })
+                }, { app.getString(R.string.printing_failed, it.message ?: it) })
                 printMessage = when {
                     leftover == null -> base
-                    result.getOrNull()?.code == 1 -> LEFTOVER_MESSAGE
-                    else -> base + LEFTOVER_HINT
+                    result.getOrNull()?.code == 1 -> leftoverMessage()
+                    else -> base + leftoverHint()
                 }
                 val r = result.getOrNull()
                 onDone?.invoke(r?.code ?: -1, r?.message ?: (result.exceptionOrNull()?.message ?: ""))
@@ -303,15 +304,16 @@ object Session {
                 activeDocDir = null
                 updateBusy()
                 printMessage = result.fold({ r ->
-                    val n = "${r.pages} page${if (r.pages == 1L) "" else "s"}"
+                    val n = pageCount(r.pages)
                     when (r.code) {
-                        0 -> if (options.capture != null) "Captured ($n)." else
-                            if (r.message.isEmpty()) "Printed through the print server ($n)."
-                            else "Sent to the print server ($n). ${r.message}"
-                        1 -> "Cancelled." + if (r.message.isEmpty()) "" else " ${r.message}"
-                        else -> "Printing failed: ${r.message.ifEmpty { "unknown error" }}"
+                        0 -> if (options.capture != null) app.getString(R.string.captured_pages, n) else
+                            if (r.message.isEmpty()) app.getString(R.string.printed_through_server, n)
+                            else app.getString(R.string.sent_to_server, n, r.message)
+                        1 -> app.getString(R.string.cancelled) + if (r.message.isEmpty()) "" else " ${r.message}"
+                        else -> app.getString(R.string.printing_failed,
+                            r.message.ifEmpty { app.getString(R.string.unknown_error) })
                     }
-                }, { "Printing failed: ${it.message ?: it}" })
+                }, { app.getString(R.string.printing_failed, it.message ?: it) })
                 val r = result.getOrNull()
                 onDone?.invoke(r?.code ?: -1, r?.message ?: (result.exceptionOrNull()?.message ?: ""))
                 refreshServer()
@@ -409,7 +411,7 @@ object Session {
         val p = printer
         val s = server.takeIf { p == null } // the print server's scanner
         if (p == null && s == null) return false
-        val o = Op(Kind.SCAN, "Scan")
+        val o = Op(Kind.SCAN, app.getString(R.string.scan))
         op = o
         scanMessage = ""
         updateBusy()
@@ -428,12 +430,12 @@ object Session {
                 op = null
                 updateBusy()
                 result.onSuccess { r ->
-                    if (r == null) scanMessage = "Scan cancelled."
+                    if (r == null) scanMessage = app.getString(R.string.scan_cancelled)
                     else {
                         scanResult = r // the old preview is left to the GC (a screen may show it)
                         scanMessage = r.text
                     }
-                }.onFailure { scanMessage = "Scanning failed: ${it.message ?: it}" }
+                }.onFailure { scanMessage = app.getString(R.string.scanning_failed, it.message ?: it) }
                 changed()
             }
         }
@@ -454,9 +456,9 @@ object Session {
                         return@post
                     }
                     leftover = null
-                    printMessage = if (printMessage != LEFTOVER_MESSAGE) printMessage.removeSuffix(LEFTOVER_HINT)
-                    else if (r == Printer.END_SENT) "Cancelled. The job has ended on the printer."
-                    else "Cancelled. The printer has cleared the job."
+                    printMessage = if (printMessage != leftoverMessage()) printMessage.removeSuffix(leftoverHint())
+                    else if (r == Printer.END_SENT) app.getString(R.string.cancelled_job_ended)
+                    else app.getString(R.string.cancelled_job_cleared)
                     updateBusy()
                     changed()
                 }
@@ -470,9 +472,9 @@ object Session {
     private fun updateBusy() {
         val o = op
         val text = when {
-            o?.kind == Kind.PRINT -> "Printing ${o.title}"
-            o?.kind == Kind.SCAN -> "Scanning…"
-            leftover != null -> "Part of an earlier job is still on the printer: press Stop on the printer"
+            o?.kind == Kind.PRINT -> app.getString(R.string.notification_printing, o.title)
+            o?.kind == Kind.SCAN -> app.getString(R.string.scanning)
+            leftover != null -> app.getString(R.string.notification_leftover)
             else -> null
         }
         if (text == busyText) return
@@ -483,10 +485,10 @@ object Session {
     private const val END_RETRY_MS = 2000L
     private const val LIVE_RETRY_MS = 60_000L
     private const val END_TRY_MS = 1000
-    private const val LEFTOVER_MESSAGE = "Cancelled. The printer took no more data, so part of the job is " +
-        "still on it: press Stop on the printer to clear it (the app then ends the job there)."
-    private const val LEFTOVER_HINT = " Part of the job is still on the printer: press Stop on the printer " +
-        "to clear it (the app then ends the job there)."
+    private fun leftoverMessage() = app.getString(R.string.leftover_message)
+    private fun leftoverHint() = app.getString(R.string.leftover_hint)
+    private fun pageCount(pages: Long) = app.resources.getQuantityString(
+        R.plurals.page_count, pages.toInt(), pages)
 
     /** Cancels the running job (after the page, or [now]) or scan. */
     fun cancel(now: Boolean) {

@@ -67,14 +67,14 @@ class UsbPrintService : PrintService() {
             val o = Session.op
             val net = o?.net
             if (a.running && net != null && net.phase != NetPrint.Phase.RENDER) {
-                a.job.setStatus(if (net.phase == NetPrint.Phase.SEND) "Sending to the print server"
-                else net.remote.ifEmpty { "On the print server" })
+                a.job.setStatus(if (net.phase == NetPrint.Phase.SEND) getString(R.string.sending_to_print_server)
+                else net.remote.ifEmpty { getString(R.string.on_print_server) })
             } else if (a.running && o != null && o.kind == Session.Kind.PRINT) {
                 if (o.pages > 0 && o.page > 0) {
                     a.job.setProgress((o.page - 1).toFloat() / o.pages)
-                    a.job.setStatus("Printing page ${o.page} of ${o.pages}")
+                    a.job.setStatus(getString(R.string.printing_page, o.page, o.pages))
                 } else if (o.page == 0) {
-                    a.job.setStatus("Finishing")
+                    a.job.setStatus(getString(R.string.finishing))
                 }
             }
             main.postDelayed(this, 1000)
@@ -144,7 +144,7 @@ class UsbPrintService : PrintService() {
         }
         val next = Active(job, File(cacheDir, "printjobs/${System.nanoTime()}").apply { mkdirs() })
         active = next
-        job.setStatus("Preparing")
+        job.setStatus(getString(R.string.preparing))
         val data = job.document.data
         val file = File(next.dir, "job.pdf")
         io.execute {
@@ -162,7 +162,7 @@ class UsbPrintService : PrintService() {
                     return@post
                 }
                 if (copied.isFailure) {
-                    finish(next, -1, "Cannot read the document: ${copied.exceptionOrNull()?.message}")
+                    finish(next, -1, getString(R.string.cannot_read_document, copied.exceptionOrNull()?.message))
                 } else {
                     next.file = copied.getOrNull()
                     startPrinting(next)
@@ -185,8 +185,7 @@ class UsbPrintService : PrintService() {
             refused = e
         }
         val plain = File(file.parentFile, "decrypted.pdf")
-        val needsPassword = java.io.IOException("the PDF is protected by a password. " +
-            "Open it with SP 1xx Printer to enter the password and print it.")
+        val needsPassword = java.io.IOException(getString(R.string.pdf_password_open_app))
         when (val r = PdfDecryptor.decrypt(file, "", plain)) {
             PdfDecryptor.Result.Decrypted -> {}
             PdfDecryptor.Result.WrongPassword -> throw needsPassword
@@ -208,33 +207,33 @@ class UsbPrintService : PrintService() {
             return
         }
         if (Session.op != null) {
-            a.job.setStatus(if (Session.op?.kind == Session.Kind.SCAN) "Waiting for a scan to finish"
-            else "Waiting for the current job")
+            a.job.setStatus(if (Session.op?.kind == Session.Kind.SCAN) getString(R.string.waiting_for_scan)
+            else getString(R.string.waiting_current_job))
             return
         }
         val route = if (a.job.info.printerId?.localId == NET_ID) Session.Route.NETWORK else Session.Route.USB
         if (route == Session.Route.NETWORK) {
             if (Session.server == null) {
-                finish(a, -1, "No print server is set up in SP 1xx Printer any more.")
+                finish(a, -1, getString(R.string.no_server_any_more))
                 return
             }
         } else if (Session.leftover != null) { // pump() runs again once it has ended
-            a.job.setStatus("Waiting: part of an earlier job is still on the printer. Press Stop on the printer.")
+            a.job.setStatus(getString(R.string.waiting_leftover))
             return
         } else if (Session.printer == null) {
             if (Session.connecting != null) {
-                a.job.setStatus("Connecting to the printer")
+                a.job.setStatus(getString(R.string.connecting_printer))
                 return
             }
             val device = usb.deviceList.values.firstOrNull(Printer::isPrinter)
             when {
-                device == null -> finish(a, -1, "The printer is not connected. Connect it by USB and print again.")
+                device == null -> finish(a, -1, getString(R.string.printer_not_connected_retry))
                 !usb.hasPermission(device) ->
-                    finish(a, -1, "Open SP 1xx Printer once and allow it to use the printer.")
-                a.connectTried -> finish(a, -1, Session.connectError ?: "Cannot open the printer.")
+                    finish(a, -1, getString(R.string.open_app_allow_printer))
+                a.connectTried -> finish(a, -1, Session.connectError ?: getString(R.string.cannot_open_printer_period))
                 else -> {
                     a.connectTried = true
-                    a.job.setStatus("Connecting to the printer")
+                    a.job.setStatus(getString(R.string.connecting_printer))
                     Session.connect(device) // pump() runs again when it is open
                 }
             }
@@ -242,7 +241,7 @@ class UsbPrintService : PrintService() {
         }
         val info = a.job.info
         if (info.copies > MAX_COPIES) {
-            finish(a, -1, "The printer makes at most $MAX_COPIES copies of a job.")
+            finish(a, -1, getString(R.string.maximum_copies, MAX_COPIES))
             return
         }
         val attrs = info.attributes
@@ -255,10 +254,10 @@ class UsbPrintService : PrintService() {
             copies = info.copies.coerceIn(1, MAX_COPIES),
             xdpi = if (prefs.getInt("quality", 0) == 1 || attrs.resolution?.id == RES_1200) 1200 else 600,
             halftone = PrintOptions.HALFTONES[prefs.getInt("halftone", 0)
-                .coerceIn(0, PrintOptions.HALFTONES.size - 1)].first,
+                .coerceIn(0, PrintOptions.HALFTONES.size - 1)],
             tonerSave = prefs.getBoolean("tonerSave", false),
             mediaType = PrintOptions.MEDIA_TYPES[prefs.getInt("media", 0)
-                .coerceIn(0, PrintOptions.MEDIA_TYPES.size - 1)].first,
+                .coerceIn(0, PrintOptions.MEDIA_TYPES.size - 1)],
         )
         var opts = options
         if (BuildConfig.DEBUG) { // adb: touch files/capture-next to capture one job
@@ -272,7 +271,7 @@ class UsbPrintService : PrintService() {
         }
         if (started) {
             a.running = true
-            a.job.setStatus("Printing")
+            a.job.setStatus(getString(R.string.printing_generic))
             main.removeCallbacks(ticker)
             main.postDelayed(ticker, 1000)
         }
@@ -289,7 +288,7 @@ class UsbPrintService : PrintService() {
             a.job.isCancelled || a.job.isCompleted || a.job.isFailed -> {}
             code == 0 -> { a.job.setProgress(1f); a.job.complete() }
             code == 1 -> a.job.cancel()
-            else -> a.job.fail(message.ifEmpty { "Printing failed." })
+            else -> a.job.fail(message.ifEmpty { getString(R.string.printing_failed_generic) })
         }
         if (!destroyed) pump()
     }
@@ -353,7 +352,7 @@ class UsbPrintService : PrintService() {
                     else -> PrinterInfo.STATUS_IDLE
                 }
                 val info = PrinterInfo.Builder(id, "Ricoh ${modelName(device)}", status)
-                    .setDescription(if (permitted) "USB" else "No USB access: open the SP 1xx Printer app")
+                    .setDescription(if (permitted) "USB" else getString(R.string.no_usb_access))
                     .setCapabilities(capabilities(id))
                 if (!permitted) info.setInfoIntent(PendingIntent.getActivity(this@UsbPrintService, 0,
                     Intent(this@UsbPrintService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
@@ -370,8 +369,8 @@ class UsbPrintService : PrintService() {
                     Session.op != null || st?.state == PrintServer.PROCESSING -> PrinterInfo.STATUS_BUSY
                     else -> PrinterInfo.STATUS_IDLE
                 }
-                add += PrinterInfo.Builder(netId, "${server.modelName} (print server)", status)
-                    .setDescription("Print server ${server.address}")
+                add += PrinterInfo.Builder(netId, getString(R.string.model_print_server, server.modelName), status)
+                    .setDescription(getString(R.string.print_server_description, server.address))
                     .setCapabilities(capabilities(netId))
                     .build()
             }
