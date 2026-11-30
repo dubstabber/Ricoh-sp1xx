@@ -256,6 +256,8 @@ class UsbPrintService : PrintService() {
             halftone = PrintOptions.HALFTONES[prefs.getInt("halftone", 0)
                 .coerceIn(0, PrintOptions.HALFTONES.size - 1)],
             tonerSave = prefs.getBoolean("tonerSave", false),
+            scanText = PrintOptions.SCAN_TEXT[prefs.getInt("scanText", 0)
+                .coerceIn(0, PrintOptions.SCAN_TEXT.size - 1)],
             mediaType = PrintOptions.MEDIA_TYPES[prefs.getInt("media", 0)
                 .coerceIn(0, PrintOptions.MEDIA_TYPES.size - 1)],
         )

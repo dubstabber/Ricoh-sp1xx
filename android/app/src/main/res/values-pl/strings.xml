@@ -116,6 +116,7 @@
     <string name="paper_size">Rozmiar papieru</string>
     <string name="quality">Jakość</string>
     <string name="halftone">Półtony</string>
+    <string name="scanned_text">Zeskanowany tekst</string>
     <string name="paper_type">Rodzaj papieru</string>
     <string name="copies">Kopie</string>
     <string name="toner_save">Oszczędzanie tonera</string>
@@ -158,6 +159,7 @@
     <string name="printing_all_pages_reversed">Drukowanie wszystkich stron od ostatniej.</string>
     <string name="preview">Podgląd</string>
     <string name="preview_page">Podgląd strony %1$d, która zostanie wydrukowana jako pierwsza</string>
+    <string name="preview_without_scanned_text">Podgląd bez uwzględnienia opcji „Zeskanowany tekst”</string>
     <string name="android_test_page">Strona testowa Androida</string>
     <string name="minimum_margin">Minimalny (4,6 mm)</string>
     <string name="margin_mm">%1$d mm</string>
@@ -227,6 +229,7 @@
     <string name="bold_copy_page_count">kopia z pogrubieniem ma %1$d stron zamiast %2$d</string>
     <string name="bold_unreadable_parts">Nie można pogrubić tekstu: niektórych części pliku PDF nie można odczytać. Zostanie wydrukowany oryginał.</string>
     <string name="no_text_to_bold">Ten plik PDF nie zawiera tekstu do pogrubienia (zeskanowane strony są obrazami, a niektóre pliki PDF rysują litery jako kształty).</string>
+    <string name="try_scanned_text">W przypadku zeskanowanych stron wypróbuj opcję „Zeskanowany tekst” w ustawieniach drukarki.</string>
     <string name="some_text_not_bold">Nie można pogrubić części tekstu.</string>
     <string name="bold_failed">Nie można pogrubić tekstu: %1$s. Zostanie wydrukowany oryginał.</string>
     <string name="bold_too_large">Nie można pogrubić tekstu: plik PDF jest zbyt duży. Zostanie wydrukowany oryginał.</string>
@@ -299,6 +302,12 @@
         <item>Grafika (raster liniowy)</item>
         <item>Dyfuzyjny</item>
         <item>Tylko czerń i biel</item>
+    </string-array>
+    <string-array name="scan_text_labels">
+        <item>Wyłączone</item>
+        <item>Ciemniejszy</item>
+        <item>Ciemniejszy i pogrubiony</item>
+        <item>Ciemniejszy i mocno pogrubiony</item>
     </string-array>
     <string-array name="media_type_labels">
         <item>Zwykły i z recyklingu</item>

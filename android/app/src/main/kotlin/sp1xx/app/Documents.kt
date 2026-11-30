@@ -46,6 +46,7 @@ sealed class Document(context: Context, val name: String, val dir: File, val not
         Document(context, name, dir, note) {
         private val bolded = HashMap<Int, File>()      // bold copies made, by level
         private val boldNotes = HashMap<Int, String>() // what to tell about them (why one failed, say)
+        private val noText = HashSet<Int>()            // levels at which there was no text to make bold
 
         override fun pageCount(paper: Paper, styles: Styles) = pages
 
@@ -56,6 +57,10 @@ sealed class Document(context: Context, val name: String, val dir: File, val not
 
         override fun remarks(paper: Paper, styles: Styles): String =
             if (styles.pdfBold > 0) synchronized(this) { boldNotes[styles.pdfBold] } ?: "" else ""
+
+        /** Bold text is on and found no text at all to make bold (a scanned PDF, say). */
+        fun noTextToBold(styles: Styles): Boolean =
+            styles.pdfBold > 0 && synchronized(this) { styles.pdfBold in noText }
 
         /**
          * The copy with bold text at [level], made once (worker thread; an
@@ -84,6 +89,7 @@ sealed class Document(context: Context, val name: String, val dir: File, val not
                     out.delete()
                     boldNotes[level] = context.getString(if (stats.unreadable > 0)
                         R.string.bold_unreadable_parts else R.string.no_text_to_bold)
+                    if (stats.unreadable == 0) noText += level
                     return null
                 }
                 val n = PdfSource(out).use { it.pageCount }

@@ -74,7 +74,7 @@ $(B)/jbig/%.o: $(JBIG_DIR)/%.c $(JBIG_DIR)/jbig.h | $(B)
 	mkdir -p $(B)/jbig
 	$(CC) $(CPPFLAGS) -ffile-prefix-map=$(abspath $(JBIG_DIR))=jbigkit $(CFLAGS) -w -c -o $@ $<
 
-CORE := $(B)/ddst.o $(B)/halftone.o $(B)/render.o $(B)/spool.o
+CORE := $(B)/ddst.o $(B)/halftone.o $(B)/render.o $(B)/scantext.o $(B)/spool.o
 
 $(FILTER): $(B)/rastertoricohddst.o $(CORE) $(JBIG_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(CUPS_LIBS) $(JBIG_LIBS) -lm

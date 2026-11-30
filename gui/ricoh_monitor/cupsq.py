@@ -16,7 +16,8 @@ STATE_NAMES = {3: _("Idle"), 4: _("Printing"), 5: _("Stopped")}
 DRIVER_OPTIONS = ("PageSize", "MediaType", "InputSlot", "Resolution", "Duplex",
                   "Collate", "RicohToneCorrection",
                   "RicohTonerSave", "RicohBrightness", "RicohContrast",
-                  "RicohHalftone", "RicohSkipBlankPages", "RicohVendorScreens")
+                  "RicohHalftone", "RicohScanText", "RicohSkipBlankPages",
+                  "RicohVendorScreens")
 
 
 @dataclass

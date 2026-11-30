@@ -7,7 +7,8 @@
  * printCancel may be called from any thread until printFree. With a "file"
  * option the stream goes to that file instead (network printing, where the
  * print server sends it on; no USB session is needed then), as it does
- * with "capture" (debug builds).
+ * with "capture" (debug builds). scanPreview reads a page through the same
+ * strips for the preview of the Scanned text option (src/scantext.c).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -17,6 +18,7 @@
 #include "pjlstream.h"
 #include "proto.h"
 #include "render.h"
+#include "scantext.h"
 #include "session.h"
 #include "spool.h"
 #include "status.h"
@@ -296,21 +298,48 @@ JNIEXPORT jintArray JNICALL Java_sp1xx_app_Native_pageGeometry(
   return out;
 }
 
+/*
+ * source.fillBand(top) of a Strip: the strip's bitmap (a local reference)
+ * and its info, checked to hold RGBA rows `width` pixels wide. NULL when
+ * Kotlin threw (the exception stays pending; *error NULL) or the strip is
+ * wrong (*error says so).
+ */
+static jobject fill_band(JNIEnv *env, jobject source, jmethodID fill,
+                         unsigned top, unsigned width, AndroidBitmapInfo *info,
+                         const char **error) {
+  jobject bmp = (*env)->CallObjectMethod(env, source, fill, (jint)top);
+
+  *error = NULL;
+  if ((*env)->ExceptionCheck(env) || bmp == NULL)
+    return NULL;
+  if (AndroidBitmap_getInfo(env, bmp, info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+      info->format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info->width != width ||
+      info->height == 0) {
+    (*env)->DeleteLocalRef(env, bmp);
+    *error = "Internal error: bad page strip.";
+    return NULL;
+  }
+  return bmp;
+}
+
+/* A channel of a premultiplied RGBA pixel with `alpha`, over white paper. */
+static inline unsigned char over_white(unsigned c, unsigned alpha) {
+  unsigned v = c + (255u - alpha);
+  return (unsigned char)(v > 255u ? 255u : v);
+}
+
 static bool load_band(job_t *j, unsigned top) {
   JNIEnv *env = j->env;
   AndroidBitmapInfo info;
+  const char *error;
   jobject bmp;
   void *pixels;
   unsigned rows;
 
-  bmp = (*env)->CallObjectMethod(env, j->source, j->fill, (jint)top);
-  if ((*env)->ExceptionCheck(env) || bmp == NULL)
-    return false;
-  if (AndroidBitmap_getInfo(env, bmp, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
-      info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width != j->width ||
-      info.height == 0) {
-    (*env)->DeleteLocalRef(env, bmp);
-    set_error(j, "Internal error: bad page strip.%s", NULL);
+  bmp = fill_band(env, j->source, j->fill, top, j->width, &info, &error);
+  if (bmp == NULL) {
+    if (error != NULL)
+      set_error(j, "%s", error);
     return false;
   }
   rows = info.height;
@@ -358,11 +387,9 @@ static bool read_line(void *ctx, unsigned char *line) {
   }
   src = j->band + (size_t)(y - j->band_top) * j->width * 4;
   for (unsigned x = 0; x < j->width; x++, src += 4) {
-    /* premultiplied RGBA over white paper */
-    unsigned a = 255u - src[3];
-    line[3 * x] = (unsigned char)(src[0] + a > 255 ? 255 : src[0] + a);
-    line[3 * x + 1] = (unsigned char)(src[1] + a > 255 ? 255 : src[1] + a);
-    line[3 * x + 2] = (unsigned char)(src[2] + a > 255 ? 255 : src[2] + a);
+    line[3 * x] = over_white(src[0], src[3]);
+    line[3 * x + 1] = over_white(src[1], src[3]);
+    line[3 * x + 2] = over_white(src[2], src[3]);
   }
   return true;
 }
@@ -407,8 +434,14 @@ JNIEXPORT jboolean JNICALL Java_sp1xx_app_Native_printPage(
       set_error(j, "%s", j->out.failed ? out_failure(j)
                                        : "Cannot store the page.");
   }
+  /* render_page fails only for memory here (no vendor screens on Android);
+     Scanned text needs the most */
   if (!ok && !j->read_failed && !j->abort_now && !j->error[0])
-    set_error(j, "Cannot render the page.%s", NULL);
+    set_error(j, j->settings.scan_text > 0
+                     ? "Not enough memory to print this page with Scanned "
+                       "text: try it off.%s"
+                     : "Cannot render the page.%s",
+              NULL);
   ddst_image_free(&image);
   j->env = NULL;
   j->source = NULL;
@@ -557,6 +590,134 @@ JNIEXPORT void JNICALL Java_sp1xx_app_Native_printFree(JNIEnv *env, jclass cls,
     fclose(j->capture);
   free(j->band);
   free(j);
+}
+
+/* ------------------------------------------------ Scanned text preview */
+
+/*
+ * Reads the page (w x h) from a Strip band by band, as printPage does, into
+ * grey (255 = white): premultiplied RGBA over white paper, then the vendor
+ * weights, as render_page makes RGB lines grey for Scanned text.
+ */
+static bool read_grey_page(JNIEnv *env, jobject source, jmethodID fill,
+                           uint8_t *grey, unsigned w, unsigned h) {
+  for (unsigned top = 0; top < h;) {
+    AndroidBitmapInfo info;
+    const char *error;
+    void *pixels;
+    unsigned rows;
+    jobject bmp = fill_band(env, source, fill, top, w, &info, &error);
+
+    if (bmp == NULL)
+      return false; /* a bad strip, or Kotlin threw (left pending) */
+    rows = info.height < h - top ? info.height : h - top;
+    if (AndroidBitmap_lockPixels(env, bmp, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+      (*env)->DeleteLocalRef(env, bmp);
+      return false;
+    }
+    for (unsigned r = 0; r < rows; r++) {
+      const unsigned char *src = (const unsigned char *)pixels + (size_t)r * info.stride;
+      uint8_t *dst = grey + (size_t)(top + r) * w;
+      for (unsigned x = 0; x < w; x++, src += 4)
+        dst[x] = (uint8_t)((74u * over_white(src[0], src[3]) +
+                            155u * over_white(src[1], src[3]) +
+                            27u * over_white(src[2], src[3])) >> 8);
+    }
+    AndroidBitmap_unlockPixels(env, bmp);
+    (*env)->DeleteLocalRef(env, bmp);
+    top += rows;
+  }
+  return true;
+}
+
+/*
+ * Box filter: the grey page (w x h) averaged down into opaque grey RGBA
+ * pixels (ow x oh, stride bytes per row); each output pixel is the mean of
+ * the page pixels it covers.
+ */
+static bool shrink_grey(const uint8_t *grey, unsigned w, unsigned h,
+                        unsigned char *dst, unsigned ow, unsigned oh,
+                        size_t stride) {
+  uint32_t *sum = malloc((size_t)w * sizeof(*sum)); /* column sums of a band */
+
+  if (sum == NULL)
+    return false;
+  for (unsigned oy = 0; oy < oh; oy++) {
+    unsigned y0 = (unsigned)((uint64_t)oy * h / oh);
+    unsigned y1 = (unsigned)((uint64_t)(oy + 1) * h / oh);
+    unsigned char *out = dst + (size_t)oy * stride;
+
+    if (y1 <= y0) /* a page smaller than the preview */
+      y1 = y0 + 1;
+    memset(sum, 0, (size_t)w * sizeof(*sum));
+    for (unsigned y = y0; y < y1; y++) {
+      const uint8_t *row = grey + (size_t)y * w;
+      for (unsigned x = 0; x < w; x++)
+        sum[x] += row[x];
+    }
+    for (unsigned ox = 0; ox < ow; ox++) {
+      unsigned x0 = (unsigned)((uint64_t)ox * w / ow);
+      unsigned x1 = (unsigned)((uint64_t)(ox + 1) * w / ow);
+      uint64_t s = 0, n;
+      unsigned char v;
+
+      if (x1 <= x0)
+        x1 = x0 + 1;
+      for (unsigned x = x0; x < x1; x++)
+        s += sum[x];
+      n = (uint64_t)(x1 - x0) * (y1 - y0);
+      v = (unsigned char)((s + n / 2) / n);
+      out[4 * ox] = out[4 * ox + 1] = out[4 * ox + 2] = v;
+      out[4 * ox + 3] = 255;
+    }
+  }
+  free(sum);
+  return true;
+}
+
+/*
+ * The preview of a page with Scanned text at `level` (1..3): the page from
+ * `source` (a Strip, width x height pixels at 600 dpi) made grey as it
+ * prints, processed by scantext_page and averaged down into `out` (an
+ * ARGB_8888 Bitmap of any size). False when it cannot be made (out of
+ * memory; an exception thrown by the Strip stays pending). The page takes
+ * width x height bytes (35 MB for A4) plus the step's maps, freed before
+ * returning. Call it off the main thread.
+ */
+JNIEXPORT jboolean JNICALL Java_sp1xx_app_Native_scanPreview(
+    JNIEnv *env, jclass cls, jobject source, jint width, jint height,
+    jint level, jobject out) {
+  unsigned w = (unsigned)width, h = (unsigned)height;
+  AndroidBitmapInfo info;
+  void *pixels;
+  jmethodID fill;
+  jclass sc;
+  uint8_t *grey;
+  bool ok = false;
+
+  (void)cls;
+  if (source == NULL || out == NULL || width <= 0 || height <= 0 ||
+      level < 1 || level > 3)
+    return JNI_FALSE;
+  if (AndroidBitmap_getInfo(env, out, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+      info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width == 0 ||
+      info.height == 0)
+    return JNI_FALSE;
+  sc = (*env)->GetObjectClass(env, source);
+  fill = (*env)->GetMethodID(env, sc, "fillBand", "(I)Landroid/graphics/Bitmap;");
+  (*env)->DeleteLocalRef(env, sc);
+  if (fill == NULL)
+    return JNI_FALSE; /* NoSuchMethodError pending */
+  if ((grey = malloc((size_t)w * h)) == NULL)
+    return JNI_FALSE;
+  if (read_grey_page(env, source, fill, grey, w, h) &&
+      scantext_page(grey, w, h, w, 600, level) && /* false: out of memory */
+      AndroidBitmap_lockPixels(env, out, &pixels) == ANDROID_BITMAP_RESULT_SUCCESS) {
+    ok = shrink_grey(grey, w, h, pixels, info.width, info.height, info.stride);
+    AndroidBitmap_unlockPixels(env, out);
+  }
+  free(grey);
+  return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 /* ------------------------------------------------ a cut stream's end */

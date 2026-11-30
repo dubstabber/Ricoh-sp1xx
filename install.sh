@@ -25,46 +25,54 @@ if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; else SUDO="doas"; fi
 fi
 
-# Distributions that package jbigkit get it from the package manager; on
-# the others (Alpine, postmarketOS) its source is downloaded and built in.
-JBIG_DIR=""
-BUNDLE_JBIG=0
-if [ ! -e /usr/include/jbig.h ] && ! command -v dnf >/dev/null 2>&1 &&
-   ! command -v apt-get >/dev/null 2>&1; then
-  BUNDLE_JBIG=1
-fi
-
-missing=""
-command -v cups-config >/dev/null 2>&1 || missing="$missing cups-devel"
-command -v msgfmt >/dev/null 2>&1 || missing="$missing gettext"
-pkg-config --exists libusb-1.0 2>/dev/null || missing="$missing libusb1-devel"
-[ -e /usr/include/jbig.h ] || [ "$BUNDLE_JBIG" -eq 1 ] || missing="$missing jbigkit-devel"
-if [ -n "$missing" ]; then
-  echo "Missing build dependencies:$missing"
-  if command -v dnf >/dev/null 2>&1; then
-    echo "Install with: sudo dnf install gcc make$missing"
-  elif command -v apt-get >/dev/null 2>&1; then
-    echo "Install with: sudo apt-get install build-essential libcups2-dev libusb-1.0-0-dev libjbig-dev gettext"
-  elif command -v apk >/dev/null 2>&1; then
-    echo "Install with: doas apk add build-base cups-dev libusb-dev python3 gettext"
+PPDDIR=/usr/share/ppd/ricoh-sp1xx
+# The test suite (tests/run_tests.py, class Install) sets
+# RICOH_SP1XX_TEST_PPDDIR: only the queue migration runs, with fake CUPS
+# tools and the PPDs in that directory.
+if [ -n "${RICOH_SP1XX_TEST_PPDDIR:-}" ]; then
+  PPDDIR=$RICOH_SP1XX_TEST_PPDDIR
+else
+  # Distributions that package jbigkit get it from the package manager; on
+  # the others (Alpine, postmarketOS) its source is downloaded and built in.
+  JBIG_DIR=""
+  BUNDLE_JBIG=0
+  if [ ! -e /usr/include/jbig.h ] && ! command -v dnf >/dev/null 2>&1 &&
+     ! command -v apt-get >/dev/null 2>&1; then
+    BUNDLE_JBIG=1
   fi
-  exit 1
-fi
-if [ "$BUNDLE_JBIG" -eq 1 ]; then
-  echo "jbigkit is not installed: building it from source."
-  JBIG_DIR=$(tools/fetch-jbigkit.sh)
-fi
 
-make ${JBIG_DIR:+JBIG_DIR="$JBIG_DIR"}
-$SUDO make install ${JBIG_DIR:+JBIG_DIR="$JBIG_DIR"}
-if command -v udevadm >/dev/null 2>&1; then
-  $SUDO udevadm control --reload-rules || true
-  $SUDO udevadm trigger --subsystem-match=usb --attr-match=idVendor=05ca || true
-fi
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  $SUDO systemctl try-restart cups.service || true
-elif command -v rc-service >/dev/null 2>&1; then
-  $SUDO rc-service --ifstarted cupsd restart || true # OpenRC (Alpine, postmarketOS)
+  missing=""
+  command -v cups-config >/dev/null 2>&1 || missing="$missing cups-devel"
+  command -v msgfmt >/dev/null 2>&1 || missing="$missing gettext"
+  pkg-config --exists libusb-1.0 2>/dev/null || missing="$missing libusb1-devel"
+  [ -e /usr/include/jbig.h ] || [ "$BUNDLE_JBIG" -eq 1 ] || missing="$missing jbigkit-devel"
+  if [ -n "$missing" ]; then
+    echo "Missing build dependencies:$missing"
+    if command -v dnf >/dev/null 2>&1; then
+      echo "Install with: sudo dnf install gcc make$missing"
+    elif command -v apt-get >/dev/null 2>&1; then
+      echo "Install with: sudo apt-get install build-essential libcups2-dev libusb-1.0-0-dev libjbig-dev gettext"
+    elif command -v apk >/dev/null 2>&1; then
+      echo "Install with: doas apk add build-base cups-dev libusb-dev python3 gettext"
+    fi
+    exit 1
+  fi
+  if [ "$BUNDLE_JBIG" -eq 1 ]; then
+    echo "jbigkit is not installed: building it from source."
+    JBIG_DIR=$(tools/fetch-jbigkit.sh)
+  fi
+
+  make ${JBIG_DIR:+JBIG_DIR="$JBIG_DIR"}
+  $SUDO make install ${JBIG_DIR:+JBIG_DIR="$JBIG_DIR"}
+  if command -v udevadm >/dev/null 2>&1; then
+    $SUDO udevadm control --reload-rules || true
+    $SUDO udevadm trigger --subsystem-match=usb --attr-match=idVendor=05ca || true
+  fi
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    $SUDO systemctl try-restart cups.service || true
+  elif command -v rc-service >/dev/null 2>&1; then
+    $SUDO rc-service --ifstarted cupsd restart || true # OpenRC (Alpine, postmarketOS)
+  fi
 fi
 
 [ "$MIGRATE" -eq 1 ] || exit 0
@@ -88,18 +96,28 @@ if ! err=$($SUDO env LC_ALL=C cupsctl 2>&1 >/dev/null); then
   esac
 fi
 
-PPDDIR=/usr/share/ppd/ricoh-sp1xx
 echo
 echo "Looking for Ricoh SP 1xx queues..."
 # lpstat output is localised: parse it in the C locale.
 LC_ALL=C LC_MESSAGES=C LANG=C lpstat -v 2>/dev/null | while read -r _ _ queue uri; do
   queue=${queue%:}
+  serial=""
   case "$uri" in
-    *RICOH*SP%2011*|*ricohsp://*) ;;
+    ricohnet://*)
+      # A print server's queue (ricoh-monitor's Print server..., or lpadmin
+      # as in README.md). Its URI names the server's queue, not the model,
+      # and stays as it is: the model is the one of the queue's PPD,
+      # printer-make-and-model='Ricoh SP 112SU DDST, ricoh-sp1xx 1.0.0'.
+      mm=$(lpoptions -p "$queue" 2>/dev/null | sed -n \
+           -e "s/.*printer-make-and-model='\([^']*\)'.*/\1/p" \
+           -e "s/.*printer-make-and-model=\([^' ][^ ]*\).*/\1/p")
+      model=$(printf ' %s ' "${mm%%,*}" | tr 'a-z' 'A-Z' |
+              sed -n 's/.*[^A-Z0-9]SP[ _-]\{0,1\}\(11[012][A-Z]*\)[^A-Z0-9].*/SP \1/p') ;;
+    *RICOH*SP%2011*|*ricohsp://*)
+      model=$(printf '%s' "$uri" | sed -n 's|.*/\(SP%20[0-9]*[A-Z]*\).*|\1|p' | sed 's/%20/ /')
+      serial=$(printf '%s' "$uri" | sed -n 's|.*serial=\([^&]*\).*|\1|p') ;;
     *) continue ;;
   esac
-  model=$(printf '%s' "$uri" | sed -n 's|.*/\(SP%20[0-9]*[A-Z]*\).*|\1|p' | sed 's/%20/ /')
-  serial=$(printf '%s' "$uri" | sed -n 's|.*serial=\([^&]*\).*|\1|p')
   [ -n "$model" ] || model="SP 112"
   ppd="$PPDDIR/Ricoh-$(printf '%s' "$model" | tr ' ' '_').ppd"
   [ -f "$ppd" ] || ppd="$PPDDIR/Ricoh-SP_112.ppd"
@@ -141,7 +159,7 @@ LC_ALL=C LC_MESSAGES=C LANG=C lpstat -v 2>/dev/null | while read -r _ _ queue ur
   fi
 done
 
-if ! LC_ALL=C LC_MESSAGES=C LANG=C lpstat -v 2>/dev/null | grep -q -i -E 'RICOH.*SP%2011|ricohsp://'; then
+if ! LC_ALL=C LC_MESSAGES=C LANG=C lpstat -v 2>/dev/null | grep -q -i -E 'RICOH.*SP%2011|ricohsp://|ricohnet://'; then
   echo "No existing queue found. Connect the printer and run:"
   echo "  lpinfo -v | grep ricohsp"
   echo "  sudo lpadmin -p Ricoh_SP_112SU -E -v 'ricohsp://...' -P $PPDDIR/Ricoh-SP_112SU.ppd"

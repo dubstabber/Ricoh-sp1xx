@@ -40,7 +40,7 @@ target_compile_options(jbig PRIVATE -w)
 
 # The app's library: status, settings and reports through the same command
 # code as the ricoh-sp1xx tool (src/tool.c built as a library), and the
-# print pipeline (render, halftone, JBIG stream, spool).
+# print pipeline (render, scanned text, halftone, JBIG stream, spool).
 add_library(sp1xx SHARED
   sp1xx_jni.c
   print_jni.c
@@ -48,6 +48,7 @@ add_library(sp1xx SHARED
   ${SRC}/ddst.c
   ${SRC}/halftone.c
   ${SRC}/render.c
+  ${SRC}/scantext.c
   ${SRC}/spool.c
   ${SRC}/pjlstream.c
   ${SRC}/ricohusb.c

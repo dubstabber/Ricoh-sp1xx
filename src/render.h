@@ -21,6 +21,7 @@ typedef struct {
   const char *media_source; /* PJL value */
   bool duplex, tumble, collate;
   int copies;
+  int scan_text; /* 0 off, 1 darker, 2 bold, 3 bolder */
 } render_settings_t;
 
 typedef struct {
@@ -56,8 +57,9 @@ void render_settings_defaults(render_settings_t *s);
 /*
  * Apply a PPD-style option (RicohHalftone, RicohVendorScreens,
  * RicohTonerSave, RicohSkipBlankPages, RicohBrightness, RicohContrast,
- * RicohToneCorrection, MediaType, InputSlot). NULL values are ignored. Returns false for an
- * unknown value.
+ * RicohToneCorrection, RicohScanText, MediaType, InputSlot). NULL values are
+ * ignored. RicohScanText takes Off, Darker, Bold or Bolder (any case). Returns
+ * false for an unknown value.
  */
 bool render_set(render_settings_t *s, const char *key, const char *value);
 

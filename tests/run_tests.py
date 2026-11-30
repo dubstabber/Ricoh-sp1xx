@@ -390,6 +390,314 @@ class Jobs(unittest.TestCase):
             self.assertEqual(bits[(ph - 1) * stride], 0xFF)  # bottom row black
 
 
+# "Scanned text" (RicohScanText, ddst-encode -S): synthetic scanned pages.
+# A 5 x 7 stroke font: enough for glyph-like text without PIL.
+_GLYPHS = {
+    "C": (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+}
+_WORDS = "THE CODE HELD OUT TO CLOUDED HOTEL LET COLD DUET LODE".split()
+A6_PT = "297.6x419.5"  # small pages are placed on an A6 sheet
+
+
+class _Page:
+    """A grey page (255 = white) built from rectangles and stroke text."""
+
+    def __init__(self, w, h, bg=255, grain=0):
+        self.w, self.h = w, h
+        if grain:
+            import random
+            rnd = random.Random(7)
+            row = bytes(max(0, min(255, bg + rnd.randint(-grain, grain)))
+                        for _ in range(w * 7))
+            self.px = bytearray()
+            for y in range(h):
+                o = (y % 7) * w
+                self.px += row[o + (y * 13) % w:o + w] + row[o:o + (y * 13) % w]
+        else:
+            self.px = bytearray([bg]) * (w * h)
+        self.cores = []  # stroke interiors: (x0, y0, x1, y1)
+
+    def rect(self, x0, y0, x1, y1, v):
+        x0, x1 = max(0, x0), min(self.w, x1)
+        for y in range(max(0, y0), min(self.h, y1)):
+            self.px[y * self.w + x0:y * self.w + x1] = bytes([v]) * (x1 - x0)
+
+    def text(self, x0, y0, x1, y1, v, scale=6, pitch=None):
+        """Lines of words in (x0, y0)-(x1, y1); returns the line tops."""
+        pitch = pitch or 14 * scale
+        tops, y, i = [], y0, 0
+        while y + 7 * scale <= y1:
+            x = x0
+            while True:
+                word = _WORDS[i % len(_WORDS)]
+                width = len(word) * 6 * scale
+                if x + width > x1:
+                    break
+                for c in word:
+                    for gy, row in enumerate(_GLYPHS[c]):
+                        for gx, bit in enumerate(row):
+                            if bit == "#":
+                                cx, cy = x + gx * scale, y + gy * scale
+                                self.rect(cx, cy, cx + scale, cy + scale, v)
+                                self.cores.append((cx + 1, cy + 1, cx + scale - 1,
+                                                   cy + scale - 1))
+                    x += 6 * scale
+                x += 4 * scale
+                i += 1
+            tops.append(y)
+            y += pitch
+        return tops
+
+    def pgm(self):
+        return b"P5\n%d %d\n255\n" % (self.w, self.h) + bytes(self.px)
+
+    def ppm(self):
+        """The page in colour with the vendor grey (74 R + 155 G + 27 B) >> 8
+        of the grey page but another green: (v + 40, v - 25, v + 40) up to
+        215, (v + 3, v - 1, v) up to 252; the rest stays neutral."""
+        tint = {v: bytes((v + 40, v - 25, v + 40) if 25 <= v <= 215 else
+                         (v + 3, v - 1, v) if 215 < v <= 252 else (v, v, v))
+                for v in range(256)}
+        return (b"P6\n%d %d\n255\n" % (self.w, self.h) +
+                b"".join(tint[v] for v in self.px))
+
+
+class _Dots:
+    """A decoded page: the printed dots (1 = toner)."""
+
+    def __init__(self, pbm):
+        self.w, self.h, self.bits = ddst_decode.parse_pbm(pbm)
+        self.stride = (self.w + 7) // 8
+
+    def count(self, x0, y0, x1, y1):
+        b0, b1 = x0 // 8, (x1 + 7) // 8
+        mask = ((1 << (x1 - x0)) - 1) << (b1 * 8 - x1)
+        n = 0
+        for y in range(y0, y1):
+            o = y * self.stride
+            v = int.from_bytes(self.bits[o + b0:o + b1], "big")
+            n += (v & mask).bit_count()
+        return n
+
+    def share(self, rects):
+        area = sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in rects)
+        return sum(self.count(*r) for r in rects) / area
+
+    def run(self, y, x0, x1):
+        """Width of the printed run(s) on row y between x0 and x1."""
+        return self.count(x0, y, x1, y + 1)
+
+    def row_bits(self, y):
+        o = y * self.stride
+        return int.from_bytes(self.bits[o:o + self.stride], "big")
+
+
+def scan_print(data, *args):
+    """Encode `data` on an A6 sheet; the printed pages as _Dots."""
+    stream = run_encoder(data, "-s", A6_PT, *args)
+    with tempfile.TemporaryDirectory() as tmp:
+        _, pages, dots = decode(stream, pbm_dir=tmp)
+        out = []
+        for i in range(len(pages)):
+            with open(os.path.join(tmp, "page-%03d.pbm" % (i + 1)), "rb") as f:
+                out.append(_Dots(f.read()))
+    return pages, dots, out
+
+
+def _no_stamp(stream):
+    return re.sub(rb"@PJL SET TIMESTAMP=[^\r]*\r\n", b"", stream)
+
+
+SCAN_LEVELS = ("Darker", "Bold", "Bolder")
+
+
+class ScanText(unittest.TestCase):
+    """RicohScanText: scanned pages print darker and bolder (src/scantext.c)."""
+
+    @classmethod
+    def setUpClass(cls):
+        # Faded scan: grey 175 strokes on grainy 246 paper.
+        p = _Page(1000, 700, 246, grain=4)
+        cls.faded_tops = p.text(60, 60, 940, 640, 175)
+        cls.faded = p
+
+    def test_off_is_unchanged(self):
+        page = a6_page(128) + self.faded.pgm()
+        plain = run_encoder(page, "-s", A6_PT)
+        for off in ("Off", "off", "OFF"):
+            self.assertEqual(_no_stamp(run_encoder(page, "-s", A6_PT, "-S", off)),
+                             _no_stamp(plain))
+        for bad in ("On", "2", "Boldest", "darkest"):
+            r = subprocess.run([ENCODER, "-S", bad], input=page,
+                               capture_output=True)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertEqual(r.stdout, b"", bad)
+        self.assertIn(b"-S LEVEL", r.stderr)
+
+    def test_faded_text_prints_solid_on_white(self):
+        p = self.faded
+        # Paper: the gaps between the lines, 8+ px from any stroke.
+        paper = [(40, t + 7 * 6 + 8, 960, t + 14 * 6 - 8)
+                 for t in self.faded_tops[:-1]]
+        paper.append((0, 0, 1000, 50))
+        _, _, (off,) = scan_print(p.pgm())
+        self.assertGreater(off.share(paper), 0.01)  # grey paper prints dots
+        self.assertLess(off.share(p.cores), 0.75)  # grey strokes are screened
+        for level in SCAN_LEVELS:
+            _, _, (dots,) = scan_print(p.pgm(), "-S", level)
+            self.assertGreater(dots.share(p.cores), 0.97, level)
+            self.assertEqual(dots.share(paper), 0, level)
+
+    def test_band_with_text_and_white_text_on_dark(self):
+        p = _Page(1000, 900, 246, grain=3)
+        p.rect(40, 80, 960, 360, 150)  # a mid-grey band ...
+        p.text(80, 190, 920, 260, 30)  # ... with dark text
+        band_cores = list(p.cores)
+        p.cores = []
+        p.rect(40, 480, 960, 780, 40)  # a dark box ...
+        p.text(80, 590, 920, 660, 255)  # ... with white text
+        white_cores = list(p.cores)
+        band = [(60, 100, 940, 170), (60, 280, 940, 340)]
+        box = [(60, 500, 940, 570), (60, 690, 940, 760)]
+        for level in SCAN_LEVELS:
+            _, _, (dots,) = scan_print(p.pgm(), "-S", level)
+            self.assertTrue(0.25 <= dots.share(band) <= 0.70,
+                            (level, dots.share(band)))
+            self.assertGreater(dots.share(band_cores), 0.95, level)
+            self.assertLess(dots.share(white_cores), 0.03, level)
+            self.assertGreater(dots.share(box), 0.80, level)
+
+    def test_blank_black_and_uniform_pages(self):
+        w, h = 1000, 700
+        blank = pgm(w, h, lambda x, y: 255)
+        paper = _Page(w, h, 246, grain=4).pgm()  # an empty scanned page
+        black = pgm(w, h, lambda x, y: 0)
+        grey = pgm(w, h, lambda x, y: 128)
+        _, base, _ = scan_print(paper + black + grey)
+        self.assertGreater(base[0], 0)
+        for level in SCAN_LEVELS:
+            _, dots, _ = scan_print(blank + paper + black + grey, "-S", level)
+            self.assertEqual(dots[:2], [0, 0], level)
+            self.assertEqual(dots[2], w * h, level)
+            # Mid-grey is not turned white or black wholesale.
+            self.assertTrue(0.25 < dots[3] / (w * h) < 0.75, (level, dots[3]))
+            self.assertEqual(dots[2:], base[1:], level)
+            pages, _, _ = scan_print(blank + paper + black, "-S", level, "-B")
+            self.assertEqual(len(pages), 1, level)
+            self.assertEqual(run_encoder(paper, "-s", A6_PT, "-S", level, "-B"),
+                             b"", level)
+
+    def test_growth(self):
+        for xres, k in ((600, 1), (1200, 2)):
+            p = _Page(400 * k, 400)
+            p.rect(200 * k, 50, 200 * k + 4 * k, 350, 0)  # 4 px at 600 dpi
+            p.rect(60 * k, 200, 60 * k + 1, 201, 0)  # a lone speck
+            widths = []
+            for level in SCAN_LEVELS:
+                _, _, (dots,) = scan_print(p.pgm(), "-r", str(xres), "-S", level)
+                # (the median row: a near-white edge may print a stray dot)
+                runs = sorted(dots.run(y, 150 * k, 250 * k)
+                              for y in range(100, 300))
+                widths.append(runs[len(runs) // 2])
+                self.assertLessEqual(dots.count(50 * k, 190, 70 * k, 211), 1,
+                                     (xres, level))
+            # Darker keeps it, Bold adds 1 px a side, Bolder 2 (x2 at 1200).
+            self.assertEqual(widths, [4 * k, 4 * k + 2 * k, 4 * k + 4 * k], xres)
+
+    def test_levels_only_add_ink(self):
+        # Bold and Bolder print a superset of Darker's dots (the Photo screen
+        # is a threshold screen), and Darker adds none on the paper.
+        p = _Page(900, 700, 240, grain=5)
+        p.text(40, 40, 860, 300, 120)
+        for i, v in enumerate((200, 160, 110, 60)):
+            p.rect(40 + i * 210, 380, 220 + i * 210, 660, v)
+        prints = [scan_print(p.pgm(), "-S", lvl)[2][0] for lvl in SCAN_LEVELS]
+        _, _, (off,) = scan_print(p.pgm())
+        for y in range(0, 700, 3):
+            a, b, c = (d.row_bits(y) for d in prints)
+            self.assertEqual(a & ~b, 0, y)
+            self.assertEqual(b & ~c, 0, y)
+        paper = [(0, 320, 900, 360), (0, 680, 900, 700)]
+        self.assertEqual(prints[0].share(paper), 0)
+        # Fills are never printed lighter than they are.
+        for i in range(4):
+            box = [(60 + i * 210, 400, 200 + i * 210, 640)]
+            self.assertGreaterEqual(prints[0].share(box) + 0.02, off.share(box), i)
+
+    def test_tiny_and_odd_sizes(self):
+        for w, h in ((1, 1), (3, 2), (15, 15), (17, 9), (61, 61), (63, 65),
+                     (65, 67), (129, 7), (500, 1), (1, 500), (333, 251)):
+            page = pgm(w, h, lambda x, y: (x * 7 + y * 13) % 256)
+            for xres in ("600", "1200"):
+                _, off, _ = scan_print(page, "-r", xres)
+                for level in SCAN_LEVELS:
+                    _, dots, _ = scan_print(page, "-r", xres, "-S", level)
+                    if w <= 60 * int(xres) // 600 or h <= 60:
+                        self.assertEqual(dots, off, (w, h, xres, level))
+
+    def test_1200_prints_like_600(self):
+        # The same page at 1200 x 600 dpi (pixels twice as wide) gives the
+        # same ink coverage within a fraction of a percentage point.
+        p = self.faded
+        wide = bytearray()
+        for y in range(p.h):
+            row = p.px[y * p.w:(y + 1) * p.w]
+            pair = bytearray(2 * p.w)
+            pair[0::2] = row
+            pair[1::2] = row
+            wide += pair
+        wide = b"P5\n%d %d\n255\n" % (2 * p.w, p.h) + bytes(wide)
+        for level in SCAN_LEVELS:
+            _, (d600,), _ = scan_print(p.pgm(), "-S", level)
+            _, (d1200,), _ = scan_print(wide, "-r", "1200", "-S", level)
+            self.assertAlmostEqual(d1200 / 2 / (p.w * p.h), d600 / (p.w * p.h),
+                                   delta=0.005, msg=level)
+
+    def test_deterministic_and_rgb_equals_grey(self):
+        # RGB holding the grey page's vendor grey prints exactly the same.
+        # A page this dark (grey <= 135) is left as it is by the step, so a
+        # wrong RGB conversion shows there.
+        dark = _Page(1000, 700, 120, grain=10)
+        dark.text(60, 60, 940, 640, 40)
+        for p in (self.faded, dark):
+            for level in SCAN_LEVELS:
+                a = run_encoder(p.pgm(), "-s", A6_PT, "-S", level)
+                b = run_encoder(p.pgm(), "-s", A6_PT, "-S", level)
+                self.assertEqual(_no_stamp(a), _no_stamp(b), level)
+                rgb = run_encoder(p.ppm(), "-s", A6_PT, "-S", level)
+                self.assertEqual(_no_stamp(rgb), _no_stamp(a), level)
+
+    def test_job_options_keep_working(self):
+        # Skip blank pages, toner save, duplex, copies, landscape rotation.
+        p = self.faded.pgm()
+        blank = pgm(1000, 700, lambda x, y: 255)
+        _, solid, _ = scan_print(p, "-S", "Bold")
+        _, saved, _ = scan_print(p, "-S", "Bold", "-t")
+        self.assertAlmostEqual(saved[0] / solid[0], 0.53, delta=0.06)
+        pages, dots, _ = scan_print(p + blank + p, "-S", "Bold", "-B")
+        self.assertEqual(dots, solid * 2)
+        pages, dots, out = scan_print(p + p + p, "-S", "Bold", "-d", "short")
+        self.assertEqual([pg["flip"] for pg in pages], [False, False, True, False])
+        self.assertEqual(dots[:3], solid * 3)
+        back = out[2]  # turned: the page lands in the bottom right corner
+        self.assertEqual(back.count(back.w - 1000, back.h - 700, back.w, back.h),
+                         solid[0])
+        pages, dots, _ = scan_print(p, "-S", "Bold", "-n", "2", "-u")
+        self.assertEqual(pages[0]["fields"]["COPIES"], "2")
+        # A landscape sheet: the page is processed, then turned onto the
+        # portrait sheet (its top edge on the left).
+        _, dots, (land,) = scan_print(p, "-s", "419.5x297.6", "-S", "Bold")
+        self.assertEqual(dots, solid)
+        self.assertEqual(land.count(0, land.h - 1000, 700, land.h), solid[0])
+
+
 FAKE_TOOL = os.path.join(BUILD, "test", "ricoh-sp1xx")
 FAKE_BACKEND = os.path.join(BUILD, "test", "ricohsp")
 
@@ -1915,6 +2223,225 @@ class Ppd(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("WARN", r.stdout)
 
+    def test_scan_text_option(self):
+        with open(os.path.join(ROOT, "ppd", "out", "Ricoh-SP_112SU.ppd"),
+                  encoding="latin-1") as f:
+            text = f.read()
+        quality = text[text.index("*OpenGroup: RicohQuality"):
+                       text.index("*CloseGroup: RicohQuality")]
+        self.assertIn("*OpenUI *RicohScanText/Scanned text (darker, bolder): "
+                      "PickOne\n*OrderDependency: 40 AnySetup *RicohScanText\n"
+                      "*DefaultRicohScanText: Off\n", quality)
+        self.assertEqual(re.findall(r"^\*RicohScanText (\w+)/", quality, re.M),
+                         ["Off", "Darker", "Bold", "Bolder"])
+
+
+INSTALL = os.path.join(ROOT, "install.sh")
+
+# lpstat, lpoptions, sudo, doas and cupsctl for install.sh's queue
+# migration (FAKE_ADMIN is lpinfo and lpadmin); each logs its argv. The
+# CUPS queues are FAKE_QUEUES: [[name, device URI, printer-make-and-model
+# or None]]. sudo runs only the fakes; the other names (building,
+# installing, restarting) must never run here: they fail.
+FAKE_INSTALL = r'''
+import json, os, sys
+name = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+with open(os.environ["FAKEADMIN_LOG"], "a") as fh:
+    fh.write(json.dumps([name] + args) + "\n")
+queues = json.loads(os.environ["FAKE_QUEUES"])
+if name == "lpstat":
+    if args == ["-r"]:
+        print("scheduler is running")
+    elif args == ["-v"]:
+        for q, uri, _ in queues:
+            print("device for %s: %s" % (q, uri))
+    elif len(args) == 2 and args[0] == "-p":
+        print("printer %s is idle.  enabled since Mon Nov 30 10:00:00 2026"
+              % args[1])
+    else:
+        sys.exit("lpstat: unexpected %s" % args)
+elif name == "lpoptions":
+    if len(args) != 2 or args[0] != "-p":
+        sys.exit("lpoptions: only reading is allowed here")
+    for q, uri, model in queues:
+        if q == args[1]:
+            # As lpoptions lists them: sorted, a value with spaces quoted.
+            # printer-info names another model: only the PPD's counts.
+            opts = ["copies=1", "device-uri=" + uri,
+                    "printer-info='Ricoh SP 110 on h (print server)'"]
+            if model is not None:
+                opts.append("printer-make-and-model=" +
+                            ("'%s'" % model if " " in model else model))
+            print(" ".join(opts + ["printer-state=3"]))
+            break
+    else:
+        sys.exit("lpoptions: The printer or class does not exist.")
+elif name in ("sudo", "doas"):
+    cmd = args
+    while cmd and (cmd[0] == "env" or "=" in cmd[0]):
+        cmd = cmd[1:]
+    here = os.path.dirname(os.path.abspath(sys.argv[0]))
+    if not cmd or os.sep in cmd[0] or \
+            not os.path.exists(os.path.join(here, cmd[0])):
+        sys.exit("%s: refusing to run %s" % (name, args))
+    os.execvp(args[0], args)
+elif name != "cupsctl":
+    sys.exit("%s must not run in this test" % name)
+'''
+
+
+class Install(unittest.TestCase):
+    """install.sh's queue migration, run alone (RICOH_SP1XX_TEST_PPDDIR:
+    nothing is built or installed) with fake CUPS tools and sudo: Ricoh SP
+    1xx queues get the new PPD by model name, which keeps their option
+    defaults; print server queues (ricohnet://) keep their URI and take
+    the model from their current PPD's printer-make-and-model."""
+
+    TRAPS = ("make", "pkg-config", "dnf", "udevadm", "systemctl",
+             "rc-service", "cupsenable")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        # The PPDs ppd/generate.py makes, as make install installs them.
+        cls.ppddir = os.path.join(cls.tmp.name, "ppd")
+        subprocess.run([sys.executable, "-I",
+                        os.path.join(ROOT, "ppd", "generate.py"), cls.ppddir],
+                       check=True, capture_output=True)
+        listed = []
+        for f in sorted(os.listdir(cls.ppddir)):
+            with open(os.path.join(cls.ppddir, f), encoding="latin-1") as fh:
+                nick = re.search(r'^\*NickName: "(.*)"', fh.read(), re.M)
+            listed.append("lsb/usr/ricoh-sp1xx/%s %s" % (f, nick.group(1)))
+        cls.listed = "\n".join(listed)
+        cls.bin = os.path.join(cls.tmp.name, "bin")
+        os.makedirs(cls.bin)
+        fakes = [("lpinfo", FAKE_ADMIN), ("lpadmin", FAKE_ADMIN)]
+        fakes += [(n, FAKE_INSTALL) for n in ("lpstat", "lpoptions", "sudo",
+                                              "doas", "cupsctl") + cls.TRAPS]
+        for name, script in fakes:
+            path = os.path.join(cls.bin, name)
+            with open(path, "w") as fh:
+                fh.write("#!%s -I\n%s" % (sys.executable, script))
+            os.chmod(path, 0o755)
+        cls.log = os.path.join(cls.tmp.name, "admin.log")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def install(self, queues, *args, listed=True):
+        """Run install.sh on these queues: (its output, the lpadmin calls,
+        the queues lpoptions was asked about)."""
+        if os.path.exists(self.log):
+            os.remove(self.log)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("FAKE_", "RICOH_"))}
+        env.update(PATH=self.bin + os.pathsep + env.get("PATH", os.defpath),
+                   FAKEADMIN_LOG=self.log, FAKE_QUEUES=json.dumps(queues),
+                   FAKE_LPINFO=self.listed if listed else "",
+                   RICOH_SP1XX_TEST_PPDDIR=self.ppddir)
+        r = subprocess.run(["sh", INSTALL, *args], env=env, text=True,
+                           capture_output=True, stdin=subprocess.DEVNULL,
+                           timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(self.log) as fh:
+            calls = [json.loads(line) for line in fh]
+        names = [c[0] for c in calls]
+        for trap in self.TRAPS:
+            self.assertNotIn(trap, names)
+        lpadmin = [c[1:] for c in calls if c[0] == "lpadmin"]
+        if os.getuid() != 0:  # every change through sudo
+            self.assertEqual([c[2:] for c in calls
+                              if c[:2] == ["sudo", "lpadmin"]], lpadmin)
+        return (r.stdout, lpadmin,
+                [c[2] for c in calls if c[0] == "lpoptions"])
+
+    @staticmethod
+    def by_model(queue, ppd):
+        return [["-p", queue, "-m", "lsb/usr/ricoh-sp1xx/" + ppd]] * 2
+
+    def test_print_server_queues_keep_their_uri(self):
+        queues = [
+            # As ricoh-monitor's Print server... adds it.
+            ["Ricoh_SP_112SU_on_192_168_88_7",
+             "ricohnet://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+             MODEL],
+            # By hand as in README.md; an older driver's PPD.
+            ["Annex", "ricohnet://[fd00::7]:8631/printers/Annex",
+             "Ricoh SP 111SF DDST, ricoh-sp1xx 0.9.0"],
+            ["Small", "ricohnet://printserver.lan/printers/Q",
+             "Ricoh SP 110 DDST, ricoh-sp1xx 1.0.0"],
+            # Looks like a USB queue's URI to a careless match: never
+            # turned into ricohsp://.
+            ["Odd", "ricohnet://h/printers/RICOH%20SP%20111SU?serial=X1",
+             "Ricoh-SP_111SU"]]
+        for args in ((), ("--keep-usb",)):
+            out, lpadmin, asked = self.install(queues, *args)
+            self.assertEqual(lpadmin, (
+                self.by_model("Ricoh_SP_112SU_on_192_168_88_7",
+                              "Ricoh-SP_112SU.ppd") +
+                self.by_model("Annex", "Ricoh-SP_111SF.ppd") +
+                self.by_model("Small", "Ricoh-SP_110.ppd") +
+                self.by_model("Odd", "Ricoh-SP_111SU.ppd")))
+            self.assertEqual(asked, [q[0] for q in queues])
+            self.assertIn("  Annex: ricohnet://[fd00::7]:8631/printers/Annex"
+                          "\n    -> lsb/usr/ricoh-sp1xx/Ricoh-SP_111SF.ppd\n",
+                          out)
+            self.assertNotIn("No existing queue found", out)
+        # CUPS does not list the PPDs yet: the file.
+        out, lpadmin, _ = self.install(queues[1:2], listed=False)
+        self.assertEqual(lpadmin, [["-p", "Annex", "-P", os.path.join(
+            self.ppddir, "Ricoh-SP_111SF.ppd")]])
+        self.assertIn("warning: CUPS does not list "
+                      "lsb/usr/ricoh-sp1xx/Ricoh-SP_111SF.ppd yet", out)
+
+    def test_usb_queues_migrate_as_before(self):
+        queues = [["RICOH_SP_112SU_DDST",
+                   "usb://RICOH/SP%20112SU%20DDST?serial=X004M531945", None],
+                  ["SP-111", "ricohsp://RICOH/SP%20111?serial=Y1", None]]
+        _, lpadmin, asked = self.install(queues)
+        self.assertEqual(lpadmin, (
+            [["-p", "RICOH_SP_112SU_DDST", "-v",
+              "ricohsp://RICOH/SP%20112SU?serial=X004M531945"]] +
+            self.by_model("RICOH_SP_112SU_DDST", "Ricoh-SP_112SU.ppd") +
+            self.by_model("SP-111", "Ricoh-SP_111.ppd")))
+        self.assertEqual(asked, [])  # their URI names the model
+        _, lpadmin, _ = self.install(queues, "--keep-usb")
+        self.assertEqual(lpadmin, (
+            self.by_model("RICOH_SP_112SU_DDST", "Ricoh-SP_112SU.ppd") +
+            self.by_model("SP-111", "Ricoh-SP_111.ppd")))
+
+    def test_unknown_model_falls_back_to_sp_112(self):
+        uri = "ricohnet://192.168.88.7:631/printers/Q%d"
+        models = [None, "Unknown", "Local Raw Printer",
+                  "Ricoh SP 150SU DDST, ricoh-sp1xx 1.0.0",
+                  "Ricoh SP 112E DDST, ricoh-sp1xx 1.0.0"]  # no such PPD
+        queues = [["Q%d" % i, uri % i, m] for i, m in enumerate(models)]
+        _, lpadmin, _ = self.install(queues)
+        self.assertEqual(lpadmin, sum((self.by_model(q[0], "Ricoh-SP_112.ppd")
+                                       for q in queues), []))
+
+    def test_other_queues_are_left_alone(self):
+        others = [
+            ["HP", "usb://HP/LaserJet%201020?serial=00CNBW1",
+             "HP LaserJet 1020"],
+            # The print server's queue found by itself (driverless IPP).
+            ["RICOH_SP_112SU_DDST_192_168_88_7",
+             "ipp://192.168.88.7:631/printers/RICOH_SP_112SU_DDST",
+             "RICOH SP 112SU DDST, driverless 2.0"],
+            ["Browsed", "implicitclass://RICOH_SP_112SU_DDST/", MODEL]]
+        for queues in (others, []):
+            out, lpadmin, asked = self.install(queues)
+            self.assertEqual((lpadmin, asked), ([], []))
+            self.assertIn("No existing queue found.", out)
+        net = ["Net", "ricohnet://192.168.88.7:631/printers/Q", MODEL]
+        out, lpadmin, asked = self.install(others + [net])
+        self.assertEqual(lpadmin, self.by_model("Net", "Ricoh-SP_112SU.ppd"))
+        self.assertEqual(asked, ["Net"])
+        self.assertNotIn("No existing queue found.", out)
+
 
 def _gui_app():
     sys.path.insert(0, os.path.join(ROOT, "gui"))
@@ -3147,6 +3674,43 @@ class Monitor(unittest.TestCase):
         self.assertEqual(len(self.asked("state")), 2)
 
 
+def cups_raster(w, h, cs, px, offset=None):
+    """A one-page uncompressed CUPS raster (RaS3) on an A6 sheet at 600 dpi:
+    8-bit W (grey), K (ink) or RGB pixels. An offset (x, y) in pixels makes
+    the raster that imaging box (as Ghostscript sends it); None: +0+0."""
+    sw, sh = (float(v) for v in A6_PT.split("x"))
+    bpp = 24 if cs == "RGB" else 8
+    hdr = bytearray(1796)  # cups_page_header2_t
+
+    def u32(off, v):
+        struct.pack_into("<I", hdr, off, v)
+
+    def f32(off, v):
+        struct.pack_into("<f", hdr, off, v)
+
+    u32(276, 600)  # HWResolution
+    u32(280, 600)
+    u32(340, 1)  # NumCopies
+    u32(352, round(sw))  # PageSize
+    u32(356, round(sh))
+    u32(372, w)  # cupsWidth, cupsHeight
+    u32(376, h)
+    u32(384, 8)  # cupsBitsPerColor, cupsBitsPerPixel, cupsBytesPerLine
+    u32(388, bpp)
+    u32(392, w * bpp // 8)
+    u32(400, {"W": 0, "RGB": 1, "K": 3}[cs])  # cupsColorSpace (chunked)
+    u32(420, 3 if cs == "RGB" else 1)  # cupsNumColors
+    f32(428, sw)  # cupsPageSize
+    f32(432, sh)
+    if offset:  # cupsImagingBBox: left, bottom, right, top
+        x, y = (v * 72 / 600 for v in offset)
+        f32(436, x)
+        f32(440, sh - y - h * 72 / 600)
+        f32(444, x + w * 72 / 600)
+        f32(448, sh - y)
+    return struct.pack("<I", 0x52615333) + bytes(hdr) + px
+
+
 @unittest.skipUnless(shutil.which("cupsfilter") and shutil.which("gs"),
                      "cupsfilter/ghostscript not available")
 class CupsChain(unittest.TestCase):
@@ -3263,6 +3827,76 @@ class CupsChain(unittest.TestCase):
         self.assertEqual(pages[0]["fields"]["PAPER"], "LETTER")
         self.assertEqual(pages[0]["fields"]["MEDIATYPE"], "RECYCLE")
         self.assertTrue(pages[2]["flip"])
+
+    def test_scan_text_option(self):
+        _, _, plain = self.run_chain()
+        _, pages, bold = self.run_chain("-o", "RicohScanText=Bold")
+        self.assertEqual(len(pages), 3)
+        self.assertEqual(pages[0]["fields"]["PAPER"], "A4")
+        # The filter applies it: the black text of the test page grows.
+        self.assertGreater(sum(bold), sum(plain))
+
+    def filter_stream(self, data, options):
+        path = os.path.join(self.tmp.name, "scan.ras")
+        with open(path, "wb") as f:
+            f.write(data)
+        env = dict(os.environ,
+                   PPD=os.path.join(ROOT, "ppd", "out", "Ricoh-SP_112SU.ppd"))
+        env.pop("CONTENT_TYPE", None)
+        r = subprocess.run([FILTER, "1", "user", "title", "1", options, path],
+                           capture_output=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr.decode()[-2000:])
+        return r.stdout
+
+    def filter_dots(self, data, options):
+        """The printed page of a one-page raster, as _Dots."""
+        stream = self.filter_stream(data, options)
+        with tempfile.TemporaryDirectory() as tmp:
+            decode(stream, pbm_dir=tmp)
+            with open(os.path.join(tmp, "page-001.pbm"), "rb") as f:
+                return _Dots(f.read())
+
+    def test_scan_text_raster_sources_and_offsets(self):
+        # A page darker than the algorithm's paper threshold (all grey
+        # <= 135) is left as it is, so Bold must print exactly what Off
+        # prints: the same rows at the raster's offset, the screen in the
+        # same phase, the same grey from W, K (ink) and RGB sources. The
+        # RGB tint (v + 40, v - 20, v + 60) has the vendor grey v + 5, not
+        # its green channel.
+        w, h = 900, 600
+        grey = bytes(20 + (x * 7 + y * 3 + (x // 50) * (y // 40) * 11) % 111
+                     for y in range(h) for x in range(w))
+        tint = {v: bytes((v + 40, v - 20, v + 60)) for v in range(20, 131)}
+        sources = {"W": grey,
+                   "K": grey.translate(bytes(255 - v for v in range(256))),
+                   "RGB": b"".join(tint[v] for v in grey)}
+        # +0+0, Ghostscript's A4 imaging box, a raster cropped by the sheet.
+        for offset in (None, (109, 109), (1601, 2950)):
+            for cs, px in sources.items():
+                data = cups_raster(w, h, cs, px, offset)
+                off = self.filter_stream(data, "RicohScanText=Off")
+                bold = self.filter_stream(data, "RicohScanText=Bold")
+                self.assertEqual(_no_stamp(bold), _no_stamp(off), (offset, cs))
+        # Faded text through the whole step, black and white only (so the
+        # dots do not depend on the screen phase): at an offset it prints the
+        # page it prints at +0+0, moved by the offset.
+        p = _Page(w, h, 246, grain=4)
+        p.text(40, 40, 860, 560, 175)
+        opts = "RicohScanText=Bold RicohHalftone=Threshold"
+        base = self.filter_dots(cups_raster(w, h, "W", bytes(p.px)), opts)
+        rows = [base.row_bits(y) for y in range(h)]
+        self.assertEqual(base.count(0, h, base.w, base.h), 0)
+        self.assertGreater(base.share(p.cores), 0.97)
+        plain = self.filter_dots(cups_raster(w, h, "W", bytes(p.px)),
+                                 "RicohScanText=Off RicohHalftone=Threshold")
+        self.assertLess(plain.share(p.cores), 0.5)
+        for ox, oy in ((109, 109), (1201, 2003)):
+            dots = self.filter_dots(
+                cups_raster(w, h, "W", bytes(p.px), (ox, oy)), opts)
+            self.assertEqual(dots.count(0, 0, dots.w, dots.h),
+                             base.count(0, 0, base.w, base.h), (ox, oy))
+            self.assertEqual([dots.row_bits(y + oy) for y in range(h)],
+                             [r >> ox for r in rows], (ox, oy))
 
 
 if __name__ == "__main__":

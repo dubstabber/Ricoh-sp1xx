@@ -68,6 +68,7 @@ static void read_settings(render_settings_t *s, const char *copies_arg) {
   render_set(s, "RicohBrightness", option("RicohBrightness", NULL));
   render_set(s, "RicohContrast", option("RicohContrast", NULL));
   render_set(s, "RicohToneCorrection", option("RicohToneCorrection", NULL));
+  render_set(s, "RicohScanText", option("RicohScanText", NULL));
   if (!render_set(s, "MediaType", option("MediaType", NULL)))
     fprintf(stderr, "WARNING: Unknown media type, using plain/recycled.\n");
   render_set(s, "InputSlot", option("InputSlot", NULL));

@@ -32,6 +32,7 @@ static void usage(const char *argv0) {
           "  -N               no dot-gain compensation (linear coverage)\n"
           "  -b N / -c N      brightness / contrast, -50..50\n"
           "  -t               toner save\n"
+          "  -S LEVEL         scanned text: Off, Darker, Bold, Bolder\n"
           "  -B               skip blank pages\n"
           "  -d long|short    printer-assisted manual duplex\n"
           "  -n N             copies;  -u  uncollated\n"
@@ -117,7 +118,7 @@ int main(int argc, char *argv[]) {
   render_settings_defaults(&s);
   job.username = getenv("USER");
   job.filename = "ddst-encode";
-  while ((opt = getopt(argc, argv, "r:s:m:i:h:VNb:c:tBd:n:uU:T:L:")) != -1) {
+  while ((opt = getopt(argc, argv, "r:s:m:i:h:VNb:c:tS:Bd:n:uU:T:L:")) != -1) {
     bool good = true;
     switch (opt) {
     case 'r':
@@ -150,6 +151,9 @@ int main(int argc, char *argv[]) {
       break;
     case 't':
       s.toner_save = true;
+      break;
+    case 'S':
+      good = render_set(&s, "RicohScanText", optarg);
       break;
     case 'B':
       s.skip_blank = true;

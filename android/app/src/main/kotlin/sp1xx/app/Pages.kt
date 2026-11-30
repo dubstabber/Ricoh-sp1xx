@@ -17,6 +17,7 @@ import java.io.Closeable
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.CancellationException
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -128,6 +129,38 @@ fun PageSource.preview(index: Int, paper: Paper, width: Int, supersample: Int = 
         throw e
     }
     return bmp
+}
+
+/**
+ * Like [preview], with Scanned text at [level] (1..3): page [index] is drawn
+ * at 600 dpi as it prints, processed by the native code as the print
+ * pipeline does (src/scantext.c) and averaged down to [width] pixels, so it
+ * shows what will print. Null if that cannot be done (memory: A4 needs well
+ * over 100 MB of native memory for a moment). [stop] (polled between strips)
+ * abandons it with a [CancellationException].
+ */
+fun PageSource.scanPreview(index: Int, paper: Paper, width: Int, level: Int, stop: () -> Boolean): Bitmap? {
+    val height = Math.round(width * paper.heightPt / paper.widthPt).toInt()
+    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val made = try {
+        val (w, h) = Native.pageGeometry(paper.widthPt, paper.heightPt, 600).let { it[0] to it[1] }
+        val strip = Strip(this, index, paper, w, h, stop)
+        try {
+            Native.scanPreview(strip, w, h, level, bmp)
+        } finally {
+            strip.recycle()
+        }
+    } catch (e: CancellationException) {
+        bmp.recycle()
+        throw e
+    } catch (_: Exception) {
+        false
+    } catch (_: OutOfMemoryError) {
+        false
+    }
+    if (made) return bmp
+    bmp.recycle()
+    return null
 }
 
 /** Sources drawn with a Canvas in sheet points. */
@@ -365,7 +398,8 @@ class PdfSource(
 
 /**
  * One page being printed: the native code calls [fillBand] for each strip
- * (keep the name: it is looked up from C).
+ * (keep the name: it is looked up from C). Once [stop] is true, [fillBand]
+ * throws a [CancellationException] (a preview no longer wanted).
  */
 class Strip(
     private val source: PageSource,
@@ -373,6 +407,7 @@ class Strip(
     private val paper: Paper,
     width: Int,
     height: Int,
+    private val stop: () -> Boolean = { false },
 ) {
     private val sx = (width / paper.widthPt).toFloat()
     private val sy = (height / paper.heightPt).toFloat()
@@ -382,6 +417,7 @@ class Strip(
 
     @Suppress("unused") // called from print_jni.c
     fun fillBand(top: Int): Bitmap {
+        if (stop()) throw CancellationException()
         if (overlap != null) {
             overlap.render(source, index, band, top, sx, sy, paper)
         } else {

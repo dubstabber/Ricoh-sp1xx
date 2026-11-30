@@ -45,6 +45,13 @@ internal object Native {
 
     @JvmStatic external fun printFree(job: Long)
 
+    /**
+     * A preview with Scanned text at [level] (1..3): the page from [source]
+     * ([width] x [height] pixels at 600 dpi) processed as it prints, averaged
+     * down into [out] (ARGB_8888). False if it cannot be made (out of memory).
+     */
+    @JvmStatic external fun scanPreview(source: Strip, width: Int, height: Int, level: Int, out: android.graphics.Bitmap): Boolean
+
     /** True while the printer holds a job of ours whose end did not go out. */
     @JvmStatic external fun streamOpen(handle: Long): Boolean
 

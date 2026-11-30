@@ -110,6 +110,7 @@
     <string name="paper_size">Paper size</string>
     <string name="quality">Quality</string>
     <string name="halftone">Halftone</string>
+    <string name="scanned_text">Scanned text</string>
     <string name="paper_type">Paper type</string>
     <string name="copies">Copies</string>
     <string name="toner_save">Toner save</string>
@@ -152,6 +153,7 @@
     <string name="printing_all_pages_reversed">Printing all pages, last page first.</string>
     <string name="preview">Preview</string>
     <string name="preview_page">Preview of page %1$d, the first to print</string>
+    <string name="preview_without_scanned_text">Preview without Scanned text</string>
     <string name="android_test_page">Android test page</string>
     <string name="minimum_margin">Minimum (4.6 mm)</string>
     <string name="margin_mm">%1$d mm</string>
@@ -221,6 +223,7 @@
     <string name="bold_copy_page_count">the bold copy has %1$d pages, not %2$d</string>
     <string name="bold_unreadable_parts">The text could not be made bold: parts of the PDF could not be read. The original prints.</string>
     <string name="no_text_to_bold">This PDF has no text to make bold (scanned pages are pictures, and some PDFs draw their letters as shapes).</string>
+    <string name="try_scanned_text">Try Scanned text in Printer settings for scanned pages.</string>
     <string name="some_text_not_bold">Some of the text could not be made bold.</string>
     <string name="bold_failed">The text could not be made bold: %1$s. The original prints.</string>
     <string name="bold_too_large">The text could not be made bold: the PDF is too large. The original prints.</string>
@@ -285,6 +288,12 @@
         <item>Graphics (line screen)</item>
         <item>Error diffusion</item>
         <item>Black and white only</item>
+    </string-array>
+    <string-array name="scan_text_labels">
+        <item>Off</item>
+        <item>Darker</item>
+        <item>Darker and bold</item>
+        <item>Darker and extra bold</item>
     </string-array>
     <string-array name="media_type_labels">
         <item>Plain &amp; Recycled</item>

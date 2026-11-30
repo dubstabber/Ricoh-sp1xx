@@ -110,6 +110,8 @@ build-essential libcups2-dev libjbig-dev libusb-1.0-0-dev`. The utility needs
 the CLI, the GUI and a udev rule that lets the logged-in user query the
 printer. Existing Ricoh SP 1xx queues keep their names; they are switched to
 the new PPD and, unless `--keep-usb` is given, to the `ricohsp://` backend.
+Queues that print through a [print server](#print-server) (`ricohnet://`)
+get the new PPD of their model too and keep their URI.
 
 To add a printer by hand:
 
@@ -139,11 +141,25 @@ sudo ricoh-sp1xx-import-halftones path/to/DISK1
 | `RicohTonerSave` | False, True |
 | `RicohBrightness`, `RicohContrast` | −50 … 50 in steps of 10 |
 | `RicohHalftone` | Photo, Text, Graphics, Diffusion, Threshold |
+| `RicohScanText` | Off (default), Darker, Bold, Bolder (scanned pages, see below) |
 | `RicohToneCorrection` | True (measured dot-gain compensation, default), False |
 | `RicohSkipBlankPages` | False, True (one-sided jobs) |
 | `RicohVendorScreens` | False, True (needs imported screens) |
 
 Example: `lp -d Ricoh_SP_112SU -o sides=two-sided-long-edge -o RicohTonerSave=True file.pdf`
+
+**Scanned text** (`RicohScanText`) is for scanned documents, PDFs whose
+pages are pictures (a scanned invoice, a letter photographed with a
+phone), which print faint and thin: grey or faded text becomes solid
+black and the paper and its grain white. Bold and Bolder also make the
+strokes 1 or 2 printer dots (0.04 or 0.08 mm) thicker on each side.
+Fills, white text on dark boxes and photos are kept. It works on whole
+pages and applies to every page of the job, not only to the scanned ones.
+For barcodes and QR codes use Darker: Bold and Bolder can close their
+narrow gaps. In `ricoh-monitor` it is one of the print defaults of each
+queue (*Print Defaults* tab), like the other options here.
+
+Example: `lp -o RicohScanText=Bold file.pdf`
 
 ## Status utility
 
@@ -323,10 +339,16 @@ commands, opened through Android's USB permission system with libusb.
 
 * **Print** PDFs, photos and plain-text files shared or opened to "SP 1xx
   Printer", or picked with Choose file: paper size, 600 or 1200 × 600 dpi,
-  halftone, paper type, copies, toner save; a built-in test page; Cancel
-  after the current page or Stop now (the job is still ended cleanly for
-  the printer). Each format has its own settings, remembered per format,
-  and a preview of the first page to print:
+  halftone, scanned text, paper type, copies, toner save; a built-in test
+  page; Cancel after the current page or Stop now (the job is still ended
+  cleanly for the printer). *Scanned text*, in the printer settings for
+  every format (Off, Darker, Darker and bold, Darker and extra bold),
+  makes scanned pages print darker and bolder, as
+  [`RicohScanText`](#printing-options) does; while it is on, the preview
+  is made the way the page prints, so it shows the result ("Preview
+  without Scanned text" when that cannot be done). Each format has its own
+  settings, remembered per format, and a preview of the first page to
+  print:
   * PDF: pages (e.g. `1-3, 5, 8-`), scale (Auto: 100 % when the page is the
     paper's size, else fitted; Fit to printable area; Actual size),
     orientation (Auto turns landscape pages; Portrait; Landscape), last page
@@ -337,8 +359,9 @@ commands, opened through Android's USB permission system with libusb.
     (watermarks) and text in Type 3 fonts stay as they are, as does text
     wherever an outline could change something else on the page (clipping
     text, text mixed with drawing operators); text that is part of a scan
-    or drawn as shapes cannot be made bold. The bold copy is made once per
-    level, also for password-protected PDFs.
+    or drawn as shapes cannot be made bold (for scans there is Scanned
+    text). The bold copy is made once per level, also for
+    password-protected PDFs.
   * Password-protected PDFs: the app asks for the password (the user or the
     owner password). On Android 15 and newer, Android's own renderer opens
     them; on older versions (and for files Android refuses) the app decrypts
@@ -364,9 +387,9 @@ commands, opened through Android's USB permission system with libusb.
 * **Android's Print menu**: the printer appears as "Ricoh SP 112SU" (USB)
   in the Print dialog of any app that can print (browsers, photo and office
   apps...), also when the app itself is closed. Paper size and copies are
-  chosen in that dialog; resolution, halftone, paper type and toner save
-  come from the app's own print settings (Android's dialog has no
-  resolution control).
+  chosen in that dialog; resolution, halftone, scanned text, paper type
+  and toner save come from the app's own print settings (Android's dialog
+  has no resolution control).
   Cancel there stops after the current page, or at once if the page does
   not end within 10 s (printer out of paper). If the printer had stopped
   taking data, the rest of the job stays on it (E1) and the app's

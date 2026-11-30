@@ -7,6 +7,7 @@
 
 #include "render.h"
 #include "dotgain.h"
+#include "scantext.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -77,6 +78,17 @@ bool render_set(render_settings_t *s, const char *key, const char *value) {
     s->skip_blank = parse_bool(value);
   } else if (!strcmp(key, "RicohToneCorrection")) {
     s->tone_correction = parse_bool(value);
+  } else if (!strcmp(key, "RicohScanText")) {
+    if (!strcasecmp(value, "Off"))
+      s->scan_text = 0;
+    else if (!strcasecmp(value, "Darker"))
+      s->scan_text = 1;
+    else if (!strcasecmp(value, "Bold"))
+      s->scan_text = 2;
+    else if (!strcasecmp(value, "Bolder"))
+      s->scan_text = 3;
+    else
+      return false;
   } else if (!strcmp(key, "RicohBrightness")) {
     return parse_level(value, &s->brightness);
   } else if (!strcmp(key, "RicohContrast")) {
@@ -209,6 +221,29 @@ static void to_ink(render_format_t format, const uint8_t *in, uint8_t *ink,
       ink[x] = dotgain[ink[x]];
 }
 
+/* Source line -> grey (255 = white) for the "Scanned text" step. */
+static void to_grey(render_format_t format, const uint8_t *in, uint8_t *grey,
+                    unsigned count) {
+  switch (format) {
+  case RENDER_INK8:
+    for (unsigned x = 0; x < count; x++)
+      grey[x] = (uint8_t)(255 - in[x]);
+    break;
+  case RENDER_GREY8:
+    memcpy(grey, in, count);
+    break;
+  case RENDER_RGB24:
+    /* The vendor weights of to_ink(), on the raw channels. */
+    for (unsigned x = 0; x < count; x++) {
+      const uint8_t *p = in + 3u * x;
+      grey[x] = (uint8_t)((74u * p[0] + 155u * p[1] + 27u * p[2]) >> 8);
+    }
+    break;
+  default:
+    memset(grey, 255, count);
+  }
+}
+
 static inline bool get_bit(const unsigned char *line, unsigned x) {
   return (line[x >> 3] >> (7u - (x & 7u))) & 1u;
 }
@@ -301,8 +336,17 @@ bool render_page(render_t *r, const render_geometry_t *g,
   size_t cstride = ((size_t)cw + 7u) / 8u + 1u;
   unsigned ox = x_offset < cw ? x_offset : cw;
   unsigned cols = src_width < cw - ox ? src_width : cw - ox;
+  /* Source rows that land on the canvas (the rest is consumed and dropped). */
+  unsigned rows = y_offset >= ch                ? 0
+                  : src_height < ch - y_offset ? src_height
+                                               : ch - y_offset;
+  bool bilevel =
+      format == RENDER_BILEVEL_BLACK1 || format == RENDER_BILEVEL_WHITE1;
+  int xdpi = g->landscape ? g->ydpi : g->xdpi; /* across the canvas */
+  bool scan_text = s->scan_text > 0 && !bilevel && cols > 0 && rows > 0;
   unsigned char *canvas = NULL, *line = NULL, *bitmap = NULL, *bits = NULL;
   uint8_t *ink = NULL;
+  uint8_t *scan = NULL; /* "Scanned text": the delivered area, grey */
   bool ok = false;
 
   memset(image, 0, sizeof(*image));
@@ -312,12 +356,14 @@ bool render_page(render_t *r, const render_geometry_t *g,
   line = malloc(bytes_per_line ? bytes_per_line : 1);
   ink = calloc(cw, 1);
   bits = calloc(cstride, 1);
-  if (canvas == NULL || line == NULL || ink == NULL || bits == NULL) {
+  if (scan_text)
+    scan = malloc((size_t)cols * rows);
+  if (canvas == NULL || line == NULL || ink == NULL || bits == NULL ||
+      (scan_text && scan == NULL)) {
     fprintf(stderr, "ERROR: Out of memory for a %ux%u page.\n", cw, ch);
     goto done;
   }
-  if (format != RENDER_BILEVEL_BLACK1 && format != RENDER_BILEVEL_WHITE1 &&
-      !prepare_halftone(r, cw, g->landscape ? g->ydpi : g->xdpi))
+  if (!bilevel && !prepare_halftone(r, cw, xdpi))
     goto done;
   if (r->ht_ready) {
     ht_page(&r->ht);
@@ -341,7 +387,7 @@ bool render_page(render_t *r, const render_geometry_t *g,
       goto done;
     if (cy >= ch || cols == 0)
       continue; /* crop, but keep consuming the source */
-    if (format == RENDER_BILEVEL_BLACK1 || format == RENDER_BILEVEL_WHITE1) {
+    if (bilevel) {
       size_t bytes = ((size_t)cols + 7u) / 8u;
       for (size_t i = 0; i < bytes; i++)
         bits[i] = format == RENDER_BILEVEL_WHITE1 ? (unsigned char)~line[i]
@@ -351,9 +397,33 @@ bool render_page(render_t *r, const render_geometry_t *g,
       or_bits(dst, ox, bits, cols);
       continue;
     }
+    if (scan_text) { /* halftoned below, once the page is complete */
+      to_grey(format, line, scan + (size_t)y * cols, cols);
+      continue;
+    }
     memset(ink, 0, cw);
     to_ink(format, line, ink + ox, cols, r->lut, r->dotgain);
     ht_line(&r->ht, ink, dst);
+  }
+
+  /*
+   * "Scanned text": process the delivered area as a whole, then halftone its
+   * rows in order exactly as a GREY8 page (tone curve, dot gain, the screen
+   * still aligned to the sheet).
+   */
+  if (scan_text) {
+    if (!scantext_page(scan, cols, rows, cols, xdpi, s->scan_text)) {
+      fprintf(stderr,
+              "ERROR: Out of memory for Scanned text on a %ux%u page: "
+              "print with RicohScanText=Off.\n", cw, ch);
+      goto done;
+    }
+    for (unsigned y = 0; y < rows; y++) {
+      memset(ink, 0, cw);
+      to_ink(RENDER_GREY8, scan + (size_t)y * cols, ink + ox, cols, r->lut,
+             r->dotgain);
+      ht_line(&r->ht, ink, canvas + (size_t)(y + y_offset) * cstride);
+    }
   }
 
   /* Drop the spare byte: pack lines to (width + 7) / 8 bytes. */
@@ -396,5 +466,6 @@ done:
   free(line);
   free(ink);
   free(bits);
+  free(scan);
   return ok;
 }

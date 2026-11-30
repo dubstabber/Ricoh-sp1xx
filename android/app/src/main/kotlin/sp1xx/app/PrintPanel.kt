@@ -30,6 +30,7 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import java.io.File
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 
 /**
@@ -55,6 +56,7 @@ class PrintPanel(private val activity: Activity) {
         val rangeError: String?,
         val remarks: String,
         val preview: Bitmap?,
+        val previewNote: String, // under the preview ("" if nothing to say)
         val error: String?,      // the document cannot be prepared
     )
 
@@ -94,6 +96,7 @@ class PrintPanel(private val activity: Activity) {
     private val paper: Spinner
     private val quality: Spinner
     private val halftone: Spinner
+    private val scanText: Spinner // a PrintOptions.SCAN_TEXT index: 0 off, else the level
     private val media: Spinner
     private val tonerSave: CheckBox
 
@@ -191,10 +194,12 @@ class PrintPanel(private val activity: Activity) {
         paper = spinner(Paper.entries.map { it.label }, "paper", 0)
         quality = spinner(listOf("600 dpi", "1200 × 600 dpi"), "quality", 0, preview = false)
         halftone = spinner(activity.resources.getStringArray(R.array.halftone_labels).toList(), "halftone", 0, preview = false)
+        scanText = spinner(activity.resources.getStringArray(R.array.scan_text_labels).toList(), "scanText", 0)
         media = spinner(activity.resources.getStringArray(R.array.media_type_labels).toList(), "media", 0, preview = false)
         view.addView(option(activity.getString(R.string.paper_size), paper))
         view.addView(option(activity.getString(R.string.quality), quality))
         view.addView(option(activity.getString(R.string.halftone), halftone))
+        view.addView(option(activity.getString(R.string.scanned_text), scanText))
         view.addView(option(activity.getString(R.string.paper_type), media))
 
         copiesText = text(copies.toString(), 17f).apply { gravity = Gravity.CENTER; minWidth = dp(40) }
@@ -239,7 +244,7 @@ class PrintPanel(private val activity: Activity) {
         cancelButton.text = activity.getString(if (level == 0) R.string.cancel else R.string.stop_now)
         cancelButton.isEnabled = level < 2
         chooseButton.isEnabled = !printing
-        for (v in listOf(paper, quality, halftone, media, tonerSave, pagesEdit, pdfScale, pdfOrientation, pdfBold,
+        for (v in listOf(paper, quality, halftone, scanText, media, tonerSave, pagesEdit, pdfScale, pdfOrientation, pdfBold,
             photoSize, photoOrientation, photoMargin, textFont, textSize, textMargin, textHeader, reverse))
             v.isEnabled = !printing
         val net = o?.net
@@ -522,6 +527,7 @@ class PrintPanel(private val activity: Activity) {
         val styles = styles()
         val range = if (d is Document.Photos) "" else pagesEdit.text.toString()
         val reversed = reverse.isChecked && d !is Document.Photos
+        val scan = scanText.selectedItemPosition // Scanned text level, 0 = off
         main.postDelayed(slowNotice, 400)
         io.execute {
             if (gen != prepareGen) return@execute // already changed again (read without a lock: a hint only)
@@ -534,13 +540,25 @@ class PrintPanel(private val activity: Activity) {
                     // bold text: Android draws strokes thinner than a pixel a pixel wide, so a
                     // plain preview would look bolder than the print; at 8x it looks as it prints
                     val ss = if (d is Document.Pdf && styles.pdfBold > 0) 8 else 1
-                    val bmp = d.open(sheet, styles, PREVIEW_IMAGE_SIDE).use { it.preview(order[0], sheet, PREVIEW_PX, ss) }
-                    Prepared(gen, count, order, reversed, null, d.remarks(sheet, styles), bmp, null)
+                    // Scanned text changes what prints: the page is drawn as it prints (600 dpi,
+                    // photos at full size) and processed natively; else the plain preview
+                    val scanned = if (scan == 0) null else d.open(sheet, styles).use {
+                        it.scanPreview(order[0], sheet, PREVIEW_PX, scan) { destroyed || gen != prepareGen }
+                    }
+                    val bmp = scanned ?: d.open(sheet, styles, PREVIEW_IMAGE_SIDE).use { it.preview(order[0], sheet, PREVIEW_PX, ss) }
+                    val note = if (scan > 0 && scanned == null) activity.getString(R.string.preview_without_scanned_text) else ""
+                    var remarks = d.remarks(sheet, styles)
+                    // no text to make bold: a scanned PDF, so point to Scanned text unless it is on
+                    if (scan == 0 && d is Document.Pdf && d.noTextToBold(styles))
+                        remarks += " " + activity.getString(R.string.try_scanned_text)
+                    Prepared(gen, count, order, reversed, null, remarks, bmp, note, null)
                 } catch (e: PageRanges.Error) {
-                    Prepared(gen, count, null, reversed, e.message, "", null, null)
+                    Prepared(gen, count, null, reversed, e.message, "", null, "", null)
                 }
+            } catch (_: CancellationException) {
+                return@execute // changed again while the preview was made
             } catch (e: Exception) {
-                Prepared(gen, 0, null, reversed, null, "", null, e.message ?: e.toString())
+                Prepared(gen, 0, null, reversed, null, "", null, "", e.message ?: e.toString())
             }
             main.post {
                 if (destroyed || gen != prepareGen || doc !== d) return@post
@@ -574,8 +592,9 @@ class PrintPanel(private val activity: Activity) {
         docText.text = lines.joinToString("\n")
         if (p.preview != null && order != null) {
             preview.setImageBitmap(p.preview) // the old one is left to the GC
-            previewText.text = if (p.count == 1) activity.getString(R.string.preview)
+            val label = if (p.count == 1) activity.getString(R.string.preview)
             else activity.getString(R.string.preview_page, order[0] + 1)
+            previewText.text = if (p.previewNote.isEmpty()) label else label + "\n" + p.previewNote
             previewBox.visibility = View.VISIBLE
         } else {
             previewBox.visibility = View.GONE
@@ -607,6 +626,7 @@ class PrintPanel(private val activity: Activity) {
         xdpi = if (quality.selectedItemPosition == 1) 1200 else 600,
         halftone = PrintOptions.HALFTONES[halftone.selectedItemPosition],
         tonerSave = tonerSave.isChecked,
+        scanText = PrintOptions.SCAN_TEXT[scanText.selectedItemPosition],
         mediaType = PrintOptions.MEDIA_TYPES[media.selectedItemPosition],
     )
 
