@@ -233,6 +233,7 @@
     <string name="some_text_not_bold">Nie można pogrubić części tekstu.</string>
     <string name="bold_failed">Nie można pogrubić tekstu: %1$s. Zostanie wydrukowany oryginał.</string>
     <string name="bold_too_large">Nie można pogrubić tekstu: plik PDF jest zbyt duży. Zostanie wydrukowany oryginał.</string>
+    <string name="pdf_takes_too_long">przetwarzanie pliku PDF trwa zbyt długo</string>
     <string name="photo_no_dpi">Plik nie określa rozdzielczości, dlatego zdjęcie zostanie dopasowane do strony.</string>
     <string name="photo_actual_size_crop">Przy %1$d dpi zdjęcie ma %2$d × %3$d mm i jest większe od obszaru drukowania: jego krawędzie zostaną obcięte.</string>
     <plurals name="photos_no_dpi">

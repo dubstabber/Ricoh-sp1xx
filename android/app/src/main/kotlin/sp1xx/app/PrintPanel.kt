@@ -311,6 +311,7 @@ class PrintPanel(private val activity: Activity) {
 
     fun destroy() {
         destroyed = true
+        dropDoc()
         closePasswordDialog()
         main.removeCallbacks(ticker)
         main.removeCallbacks(prepareTask)
@@ -336,7 +337,7 @@ class PrintPanel(private val activity: Activity) {
     private fun open(load: () -> Document) {
         closePasswordDialog() // a newer document replaces one waiting for its password
         docText.text = activity.getString(R.string.opening)
-        doc = null
+        dropDoc()
         prepared = null
         prepareGen++
         loading = true
@@ -363,6 +364,13 @@ class PrintPanel(private val activity: Activity) {
                 render()
             }
         }
+    }
+
+    /** The document goes: its work (a bold copy being made) stops, unless a running print reads it. */
+    private fun dropDoc() {
+        val d = doc ?: return
+        doc = null
+        if (d.dir != Session.activeDocDir) d.close()
     }
 
     /** Shows a newly opened document. */

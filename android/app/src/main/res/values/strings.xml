@@ -227,6 +227,7 @@
     <string name="some_text_not_bold">Some of the text could not be made bold.</string>
     <string name="bold_failed">The text could not be made bold: %1$s. The original prints.</string>
     <string name="bold_too_large">The text could not be made bold: the PDF is too large. The original prints.</string>
+    <string name="pdf_takes_too_long">the PDF takes too long to process</string>
     <string name="photo_no_dpi">The file does not say its resolution, so the photo is fitted to the page.</string>
     <string name="photo_actual_size_crop">At %1$d dpi the photo is %2$d × %3$d mm, larger than the printable area: its edges are cut.</string>
     <plurals name="photos_no_dpi">

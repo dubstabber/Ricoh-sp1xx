@@ -2,9 +2,16 @@ package sp1xx.app.pdf
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.Locale
+import java.util.WeakHashMap
+import java.util.zip.DataFormatException
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
+import java.util.zip.Inflater
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -21,10 +28,43 @@ import kotlin.math.sqrt
  * before. A text object that also holds other operators (paths, images,
  * q/Q, cm: allowed by renderers, though not by the standard) or that
  * outlines or clips some of its text is left as it is.
+ *
+ * A crafted file can still ask for a lot of work: [make] stops after a
+ * time limit, or when it is cancelled, through its [Stop].
  */
 object PdfBold {
     /** The PDF is encrypted: decrypt it first (see [PdfDecryptor]). */
-    class Encrypted : java.io.IOException("the PDF is encrypted")
+    class Encrypted : IOException("the PDF is encrypted")
+
+    /** [make] stopped before it was done (see [Stop]); its output is not written. */
+    sealed class Stopped(message: String) : IOException(message)
+
+    /** [make] ran out of time. */
+    class TooLong : Stopped("the PDF takes too long to process")
+
+    /** [make] was cancelled ([Stop.cancel]). */
+    class Cancelled : Stopped("cancelled")
+
+    /**
+     * When [make] stops: [timeoutMs] after this is made ([TooLong]), or
+     * once [cancel] is called, from any thread ([Cancelled]). It is checked
+     * as pages, forms, content streams and objects are read.
+     */
+    class Stop(timeoutMs: Long = TIMEOUT_MS) {
+        private val deadline = System.nanoTime() + timeoutMs * 1_000_000
+        @Volatile private var cancelled = false
+
+        fun cancel() { cancelled = true }
+
+        /** Throws [Cancelled] or [TooLong] when it is time to stop (and at every check after). */
+        fun check() {
+            if (cancelled) throw Cancelled()
+            if (System.nanoTime() - deadline > 0) throw TooLong()
+        }
+    }
+
+    /** How long [make] may take by default (as the desktop app allows). */
+    const val TIMEOUT_MS = 60_000L
 
     /** What was done, for tests and messages. */
     class Stats {
@@ -34,25 +74,32 @@ object PdfBold {
         var unreadable = 0    // content streams left as they were (a filter or syntax we cannot read)
     }
 
-    /** Writes [input] to [output] with its text [strength] em bolder. Throws [Encrypted], [PdfException]. */
-    fun make(input: File, strength: Double, output: File): Stats {
+    /**
+     * Writes [input] to [output] with its text [strength] em bolder. Throws
+     * [Encrypted] (decrypt it first), [PdfException] (a damaged or too large
+     * file), [PdfCopy.NoSpace] and other IOExceptions (reading, writing),
+     * [TooLong] and [Cancelled] ([stop]), and OutOfMemoryError when the
+     * file needs more memory than there is.
+     */
+    fun make(input: File, strength: Double, output: File, stop: Stop = Stop()): Stats {
         if (input.length() > PdfDecryptor.MAX_INPUT) throw PdfException("the PDF is too large")
-        return make(input.readBytes(), strength, output)
+        return make(input.readBytes(), strength, output, stop)
     }
 
-    fun make(buf: ByteArray, strength: Double, output: File): Stats {
-        val pdf = PdfFile(buf)
+    fun make(buf: ByteArray, strength: Double, output: File, stop: Stop = Stop()): Stats {
+        val pdf = PdfFile(buf, stop::check)
         if (pdf.trailer["Encrypt"] != null) throw Encrypted()
         pdf.open(null)
-        val job = Job(pdf, strength)
+        val job = Job(pdf, strength, stop)
         job.run()
+        stop.check() // (a check that a catch-all swallowed is repeated here: the copy is not written)
         PdfCopy.write(pdf, output, job.extra) { num, _, obj, _ -> job.replaced[num] ?: obj }
         return job.stats
     }
 
     // ------------------------------------------------------------------
 
-    private class Job(val pdf: PdfFile, val strength: Double) {
+    private class Job(val pdf: PdfFile, val strength: Double, val stop: Stop) {
         val replaced = HashMap<Int, PdfObject>()
         val extra = HashMap<Int, PdfObject>()
         val stats = Stats()
@@ -77,6 +124,7 @@ object PdfBold {
             val root = pdf.resolve(pdf.trailer["Root"]) as? PdfDict ?: throw PdfException("no document catalog")
             walk(root["Pages"], null, 0, HashSet())
             while (pending.isNotEmpty()) {
+                stop.check()
                 val f = pending.removeFirst()
                 f.queued = false
                 bold(f)
@@ -107,6 +155,7 @@ object PdfBold {
                 }
             }
             for (num in pdf.entries.keys.toList()) {
+                stop.check() // (outside the catch, which would take it)
                 val o = try { pdf.load(num) } catch (_: Exception) { null }
                 scan(o, 0)
             }
@@ -117,6 +166,7 @@ object PdfBold {
         /** The page tree, with inherited /Resources. */
         private fun walk(node: PdfObject?, inherited: PdfDict?, depth: Int, seen: HashSet<Int>) {
             if (depth > 64) return
+            stop.check()
             val ref = node as? PdfRef
             if (ref != null && !seen.add(ref.num)) return // a cycle
             val d = pdf.resolve(node) as? PdfDict ?: return
@@ -137,17 +187,32 @@ object PdfBold {
                 else -> emptyList()
             }
             if (streams.isNotEmpty()) {
-                val decoded = streams.map { pdf.decode(it) }
+                val decoded = ArrayList<ByteArray?>(streams.size)
+                var total = 0L
+                for (s in streams) {
+                    val b = pdf.decode(s)
+                    if (b != null) {
+                        total += b.size
+                        if (total > MAX_PAGE_CONTENT) { decoded.add(null); break } // too much in all: as it is
+                    }
+                    decoded.add(b)
+                }
                 if (decoded.any { it == null }) {
                     stats.unreadable++
                     freeze(null, listOfNotNull(res)) // its forms are drawn in states not known
                 } else {
                     // one sequence, joined with a space as pdfium does: a text object may begin in
                     // one stream and end in the next
-                    val joined = ByteArrayOutputStream()
-                    for (b in decoded) { joined.write(b!!); joined.write(' '.code) }
+                    val joined = ByteArray((total + decoded.size).toInt())
+                    var at = 0
+                    for (b in decoded) {
+                        System.arraycopy(b!!, 0, joined, at, b.size)
+                        at += b.size
+                        joined[at++] = ' '.code.toByte()
+                    }
+                    decoded.clear()
                     val c = Content(this, res, res, 0)
-                    val out = c.bold(joined.toByteArray(), GState())
+                    val out = c.bold(joined, GState())
                     if (c.failed) {
                         stats.unreadable++
                         freeze(null, listOfNotNull(res))
@@ -244,6 +309,7 @@ object PdfBold {
                 var same = true
                 var restart = false
                 for ((i, call) in runs.values.withIndex()) {
+                    stop.check()
                     val c = Content(this, call.res, call.pageRes, f.depth)
                     val o = c.bold(data, call.state.copy())
                     if (c.failed) { f.unreadable = true; freeze(f, resOf(f)); return }
@@ -278,38 +344,57 @@ object PdfBold {
          */
         private fun freeze(f: Form?, where: List<PdfDict>) {
             val todo = ArrayDeque<Pair<Int?, List<PdfDict>>>()
-            todo.add(f?.ref?.num to where)
+            val first = f?.ref?.num
+            todo.add(first to where)
+            // forms in [todo]: only the first time a form is queued counts (it is frozen when that
+            // one is taken; later ones would be skipped), so it is queued once
+            val queued = HashSet<Int>()
+            first?.let { queued.add(it) }
+            // resource dictionaries whose forms are queued: going through one again queues nothing
+            // (many forms that have none of their own share their caller's)
+            val seen = Collections.newSetFromMap(IdentityHashMap<PdfDict, Boolean>())
             while (todo.isNotEmpty()) {
+                stop.check()
                 val (num, from) = todo.removeFirst()
                 if (num != null) {
                     if (!frozen.add(num)) continue
                     replaced.remove(num)
                 }
                 for (r in from) {
+                    if (!seen.add(r)) continue
                     val xo = pdf.resolve(r["XObject"]) as? PdfDict ?: continue
                     for (v in xo.map.values) {
                         val ref = v as? PdfRef ?: continue
-                        if (ref.num in frozen) continue
+                        if (ref.num in frozen || ref.num in queued) continue
                         val st = (pdf.resolve(ref) as? PdfStream)?.takeIf { it.dict.name("Subtype") == "Form" } ?: continue
                         val own = pdf.resolve(st.dict["Resources"]) as? PdfDict
+                        queued.add(ref.num)
                         todo.add(ref.num to (listOfNotNull(own) + if (own?.get("XObject") == null) from else emptyList()))
                     }
                 }
             }
         }
 
-        private val resIds = java.util.IdentityHashMap<PdfDict, Int>()
-        private val resContents = HashMap<String, Int>()
+        // resource dictionaries' keys ([resKey]), by identity: not keeping them alive (a page's
+        // copy of large shared resources goes with the page; PdfDict has no equals of its own)
+        private val resIds = WeakHashMap<PdfDict, Int>()
+        private val resContents = HashMap<String, Int>() // digest of the written dictionary -> key
+        private var resCount = 0                         // dictionaries given a key so far
 
         /** The same number for resource dictionaries with the same entries (pages often share theirs). */
         private fun resKey(d: PdfDict?): Int {
             d ?: return -1
-            return resIds.getOrPut(d) {
-                val bo = ByteArrayOutputStream()
-                PdfWriter.write(d, bo)
-                if (bo.size() > (1 shl 20)) -2 - resIds.size // too large to compare: its own number
-                else resContents.getOrPut(bo.toString(Charsets.ISO_8859_1.name())) { resContents.size }
+            resIds[d]?.let { return it }
+            val bo = ByteArrayOutputStream()
+            PdfWriter.write(d, bo)
+            val k = if (bo.size() > (1 shl 20)) -2 - resCount // too large to compare: its own number
+            else {
+                val digest = String(MessageDigest.getInstance("SHA-256").digest(bo.toByteArray()), Charsets.ISO_8859_1)
+                resContents.getOrPut(digest) { resContents.size }
             }
+            resCount++
+            resIds[d] = k
+            return k
         }
 
         private fun flate(dict: PdfDict, data: ByteArray): PdfStream {
@@ -360,6 +445,14 @@ object PdfBold {
             val space = fillCs?.let(::toStroking) ?: if (colour.endsWith("SC") || colour.endsWith("SCN")) "$fillDevice CS" else null
             return listOfNotNull(space, colour.takeIf { it.isNotBlank() }).joinToString(" ")
         }
+
+        /**
+         * The fill colour's operators are short enough to repeat as a stroke
+         * in every text object: a colour with an absurdly long operand list,
+         * which no real file has, is left alone rather than copied into each
+         * text object.
+         */
+        fun fillRepeatable() = fill.length <= MAX_COLOUR && (fillCs?.length ?: 0) <= MAX_COLOUR
     }
 
     /** "1 0 0 rg" -> "1 0 0 RG" (and g, k, cs, sc, scn). */
@@ -418,6 +511,8 @@ object PdfBold {
             val p = PdfParser(data, 0)
             val operands = ArrayList<PdfObject>()
             var first = -1 // where the operands of the next operator begin
+            val scan = ImageScan(data)
+            var ops = 0
 
             // the text object being read
             var inText = false
@@ -453,7 +548,7 @@ object PdfBold {
                 // translucent (a watermark), blended or pattern-filled text, or text of no size: as it
                 // is (a stroke over a fill would show where they overlap)
                 val bold = st.fillAlpha >= 0.999 && st.strokeAlpha >= 0.999 && st.outerAlpha >= 0.999 && !st.blend && !st.fillPattern &&
-                    !st.fillUnknown && size > 0.0
+                    !st.fillUnknown && size > 0.0 && st.fillRepeatable()
                 val sb = StringBuilder()
                 if (bold) {
                     if (curTr != 2) { sb.append("2 Tr "); curTr = 2 }
@@ -509,6 +604,7 @@ object PdfBold {
             }
 
             while (true) {
+                if ((++ops and 1023) == 0) job.stop.check()
                 p.skipSpace()
                 if (p.pos >= data.size) break
                 val c = data[p.pos].toInt() and 0xff
@@ -606,7 +702,7 @@ object PdfBold {
                         val ref = (operands.getOrNull(0) as? PdfName)?.let { resource("XObject", it.value) } as? PdfRef
                         if (ref != null) job.form(ref, st, res, pageRes, depth + 1)
                     }
-                    "BI" -> skipInlineImage(data, p)
+                    "BI" -> { job.stop.check(); skipInlineImage(data, p, scan) } // (its scans can be long)
                 }
                 operands.clear()
             }
@@ -617,7 +713,7 @@ object PdfBold {
         }
 
         /** After "BI": the image dictionary, "ID", the data and "EI" (left as they are), skipped as pdfium does. */
-        private fun skipInlineImage(data: ByteArray, p: PdfParser) {
+        private fun skipInlineImage(data: ByteArray, p: PdfParser, scan: ImageScan) {
             val dict = HashMap<String, PdfObject>()
             while (true) {
                 p.skipSpace()
@@ -633,32 +729,18 @@ object PdfBold {
                 if (w.isEmpty()) p.pos++
             }
             val dataStart = minOf(p.pos + 1, data.size) // one white-space character after ID
-            val end = imageDataEnd(dict, data, dataStart)
+            val end = imageDataEnd(dict, data, dataStart, scan)
             if (end in dataStart..data.size) {
-                val ei = findEI(data, end, requireText = false)
+                val ei = scan.findEI(end, requireText = false)
                 if (ei >= 0) { p.pos = ei + 2; return }
             }
             // unknown size: "EI" between white space, followed by text rather than binary data
-            val ei = findEI(data, dataStart, requireText = true)
+            val ei = scan.findEI(dataStart, requireText = true)
             p.pos = if (ei >= 0) ei + 2 else data.size
         }
 
-        /** The next "EI" keyword at or after [from] (preceded by white space unless right at [from]). */
-        private fun findEI(data: ByteArray, from: Int, requireText: Boolean): Int {
-            var i = from
-            while (i + 1 < data.size) {
-                if (data[i] == 'E'.code.toByte() && data[i + 1] == 'I'.code.toByte() &&
-                    (i == from || PdfParser.isSpace(data[i - 1].toInt() and 0xff)) &&
-                    (i + 2 >= data.size || PdfParser.isSpace(data[i + 2].toInt() and 0xff) ||
-                        PdfParser.isDelimiter(data[i + 2].toInt() and 0xff)) &&
-                    (!requireText || textFollows(data, i + 2))) return i
-                i++
-            }
-            return -1
-        }
-
         /** Where an inline image's data ends, from its size or its first filter's data; -1 if unknown. */
-        private fun imageDataEnd(d: Map<String, PdfObject>, data: ByteArray, start: Int): Int {
+        private fun imageDataEnd(d: Map<String, PdfObject>, data: ByteArray, start: Int, scan: ImageScan): Int {
             fun int(vararg keys: String) = keys.firstNotNullOfOrNull { (d[it] as? PdfNumber)?.long }
             val filter = when (val f = d["F"] ?: d["Filter"]) {
                 is PdfName -> f.value
@@ -676,45 +758,16 @@ object PdfBold {
                     val size = h * ((w * bpc * comps + 7) / 8)
                     return if (start + size <= data.size) (start + size).toInt() else -1
                 }
-                "Fl", "FlateDecode" -> {
-                    val inf = java.util.zip.Inflater()
-                    try {
-                        inf.setInput(data, start, data.size - start)
-                        val sink = ByteArray(65536)
-                        var produced = 0L
-                        while (!inf.finished()) {
-                            val n = inf.inflate(sink)
-                            if (n == 0 && (inf.needsInput() || inf.needsDictionary())) return -1
-                            produced += n
-                            if (produced > (64L shl 20)) return -1
-                        }
-                        return data.size - inf.remaining
-                    } catch (_: java.util.zip.DataFormatException) {
-                        return -1
-                    } finally {
-                        inf.end()
-                    }
-                }
+                "Fl", "FlateDecode" -> return scan.flateEnd(start)
                 "A85", "ASCII85Decode" -> {
-                    for (i in start until data.size - 1) if (data[i] == '~'.code.toByte() && data[i + 1] == '>'.code.toByte()) return i + 2
-                    return -1
+                    val i = scan.find(ImageScan.A85_END, start)
+                    return if (i >= 0) i + 2 else -1
                 }
                 "AHx", "ASCIIHexDecode" -> {
-                    for (i in start until data.size) if (data[i] == '>'.code.toByte()) return i + 1
-                    return -1
+                    val i = scan.find(ImageScan.HEX_END, start)
+                    return if (i >= 0) i + 1 else -1
                 }
-                "RL", "RunLengthDecode" -> {
-                    var i = start
-                    while (i < data.size) {
-                        val l = data[i].toInt() and 0xff
-                        i += when {
-                            l == 128 -> return i + 1
-                            l < 128 -> l + 2
-                            else -> 2
-                        }
-                    }
-                    return -1
-                }
+                "RL", "RunLengthDecode" -> return scan.runLengthEnd(start)
                 "DCT", "DCTDecode" -> return jpegEnd(data, start)
                 else -> return -1 // CCITT, JBIG2, LZW...: found by "EI"
             }
@@ -764,16 +817,149 @@ object PdfBold {
             }
             return -1
         }
+    }
+
+    /**
+     * Finding where the inline images of one content stream ([data]) end,
+     * in time that grows with the stream rather than with the stream times
+     * its images (a crafted stream may hold many thousands, each of whose
+     * scans would run to its end): searches remember their last answer,
+     * which holds for any later start up to it, and RunLength codes and
+     * Flate data read have a budget for the whole stream (past it:
+     * "unknown", which real files, whose images do not overlap, never come
+     * near).
+     */
+    private class ImageScan(private val data: ByteArray) {
+        // per search (A85_END, HEX_END, EI_ANY, EI_TEXT): where it last started (-1: never) and what
+        // it found there, the first at or after it (-1: none)
+        private val memoFrom = IntArray(4) { -1 }
+        private val memoAt = IntArray(4)
+        private var codes = MAX_RL_CODES + data.size
+        private var inflateLeft = MAX_INLINE_INFLATE
+
+        /** The memo of search [k] if it answers a search from [from], else null. */
+        private fun memo(k: Int, from: Int): Int? {
+            val f = memoFrom[k]
+            val at = memoAt[k]
+            return if (f in 0..from && (at < 0 || from <= at)) at else null
+        }
+
+        private fun remember(k: Int, from: Int, at: Int): Int {
+            memoFrom[k] = from
+            memoAt[k] = at
+            return at
+        }
+
+        /** Where [word] (A85_END or HEX_END) is first at or after [from]; -1 if nowhere. */
+        fun find(word: Int, from: Int): Int {
+            memo(word, from)?.let { return it }
+            val i = if (word == A85_END) indexOf2('~'.code.toByte(), '>'.code.toByte(), from) else indexOf1('>'.code.toByte(), from)
+            return remember(word, from, i)
+        }
+
+        /**
+         * The next "EI" keyword at or after [from] (preceded by white space
+         * unless right at [from], followed by white space or a delimiter, and
+         * if [requireText], by text rather than binary data); -1 if none.
+         */
+        fun findEI(from: Int, requireText: Boolean): Int {
+            if (from + 1 < data.size && data[from] == E && data[from + 1] == I && eiEnds(from, requireText)) return from
+            val start = from + 1 // (the others are preceded by white space)
+            val k = if (requireText) EI_TEXT else EI_ANY
+            memo(k, start)?.let { return it }
+            var i = indexOf2(E, I, start)
+            while (i >= 0 && !(PdfParser.isSpace(data[i - 1].toInt() and 0xff) && eiEnds(i, requireText)))
+                i = indexOf2(E, I, i + 1)
+            return remember(k, start, i)
+        }
+
+        private fun eiEnds(i: Int, requireText: Boolean) =
+            (i + 2 >= data.size || PdfParser.isSpace(data[i + 2].toInt() and 0xff) || PdfParser.isDelimiter(data[i + 2].toInt() and 0xff)) &&
+                (!requireText || textFollows(i + 2))
 
         /** The bytes after [at] look like content-stream text (no binary in the next 64). */
-        private fun textFollows(data: ByteArray, at: Int): Boolean {
+        private fun textFollows(at: Int): Boolean {
             for (k in at until minOf(data.size, at + 64)) {
                 val c = data[k].toInt() and 0xff
                 if (c < 0x09 || c in 0x0e..0x1f || c > 0x7e) return false
             }
             return true
         }
+
+        /** Where byte [a] first is at or after [from]; -1 if nowhere. */
+        private fun indexOf1(a: Byte, from: Int): Int {
+            for (i in maxOf(from, 0) until data.size) if (data[i] == a) return i
+            return -1
+        }
+
+        /** Where bytes [a] [b] first are at or after [from]; -1 if nowhere. */
+        private fun indexOf2(a: Byte, b: Byte, from: Int): Int {
+            var i = maxOf(from, 0)
+            while (i + 1 < data.size) {
+                if (data[i] == a && data[i + 1] == b) return i
+                i++
+            }
+            return -1
+        }
+
+        /** After RunLength data's end-of-data code at or after [start]; -1 if there is none (or past the budget). */
+        fun runLengthEnd(start: Int): Int {
+            var i = start
+            var end = -1
+            while (i < data.size && codes > 0) {
+                codes--
+                val l = data[i].toInt() and 0xff
+                if (l == 128) { end = i + 1; break }
+                i += if (l < 128) l + 2 else 2
+            }
+            return end
+        }
+
+        /** After Flate data at [start], as an Inflater finds it; -1 if it is not that (or past the budget). */
+        fun flateEnd(start: Int): Int {
+            val inf = Inflater()
+            var produced = 0L
+            var end = -1
+            try {
+                inf.setInput(data, start, data.size - start)
+                val sink = ByteArray(65536)
+                while (true) {
+                    val n = inf.inflate(sink)
+                    if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break
+                    produced += n
+                    if (produced > (64L shl 20) || produced > inflateLeft) break
+                    if (inf.finished()) { end = data.size - inf.remaining; break }
+                }
+            } catch (_: DataFormatException) {
+            } finally {
+                inf.end()
+            }
+            inflateLeft -= produced
+            return end
+        }
+
+        companion object {
+            const val A85_END = 0 // "~>"
+            const val HEX_END = 1 // ">"
+            private const val EI_ANY = 2
+            private const val EI_TEXT = 3
+            private const val E = 'E'.code.toByte()
+            private const val I = 'I'.code.toByte()
+        }
     }
+
+    // The longest colour operator (operands and all) repeated as the stroke colour: a real one has
+    // at most 32 components and a colour space name (DeviceN), well under this.
+    private const val MAX_COLOUR = 1024
+
+    // A page's content streams together, decoded (each is limited to MAX_INFLATED; the same
+    // stream may be listed again and again): more is left as it is (unreadable).
+    private const val MAX_PAGE_CONTENT = PdfFile.MAX_INFLATED
+
+    // Finding where inline images end, in one content stream: RunLength codes read, and inline
+    // Flate data inflated (a scan that would go beyond gives "unknown": found by "EI").
+    private const val MAX_RL_CODES = 1L shl 20 // (plus one per byte of the content stream)
+    private const val MAX_INLINE_INFLATE = 1L shl 30
 
     private val DEVICE_SPACES = setOf("DeviceGray", "DeviceRGB", "DeviceCMYK", "Pattern")
 

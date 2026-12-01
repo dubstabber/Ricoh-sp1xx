@@ -10,8 +10,11 @@ import java.util.zip.Inflater
  * when it is broken) and its objects, also those in object streams.
  * Strings and streams are returned as stored: [decrypt] is applied to
  * object streams (whose contents are then plain) and nothing else.
+ * [check] is called before each object is read and in loops over objects
+ * (a long job's time limit: it may throw to stop, and then throws at every
+ * call after).
  */
-class PdfFile(val buf: ByteArray) {
+class PdfFile(val buf: ByteArray, private val check: (() -> Unit)? = null) {
     /** Where an object is: at [offset] in the file, or [index] in object stream [stream]. */
     class Entry(val num: Int, val gen: Int, val offset: Int = -1, val stream: Int = -1, val index: Int = -1) {
         val compressed get() = stream >= 0
@@ -44,6 +47,7 @@ class PdfFile(val buf: ByteArray) {
         val streams = ArrayList<Entry>()
         val streamNums = HashSet<Int>()
         for (e in entries.values) {
+            check?.invoke() // (outside orNull, which would take what it throws)
             if (e === FREE || e.compressed) continue
             val type = (orNull { objectAt(e) }?.obj as? PdfStream)?.dict?.name("Type") ?: continue
             if (type == "ObjStm") streams.add(e)
@@ -60,6 +64,7 @@ class PdfFile(val buf: ByteArray) {
         }
         if (trailer["Root"] == null) {
             for (e in entries.values) {
+                check?.invoke()
                 if (e === FREE) continue
                 val o = orNull { load(e.num) } as? PdfDict ?: continue
                 if (o.name("Type") == "Catalog") { trailer.map["Root"] = PdfRef(e.num, e.gen); break }
@@ -223,6 +228,7 @@ class PdfFile(val buf: ByteArray) {
             if (PdfParser.isDigit(c) && (p == 0 || !PdfParser.isDigit(buf[p - 1].toInt() and 0xff))) {
                 val header = objectHeader(p)
                 if (header != null) {
+                    check?.invoke()
                     if (entries.size >= MAX_OBJECTS) throw PdfException("too many objects")
                     entries[header.first] = Entry(header.first, header.second, offset = p)
                     // continue after the object: stream data may contain "n g obj" too
@@ -244,6 +250,7 @@ class PdfFile(val buf: ByteArray) {
         }
         // xref streams' dictionaries are trailers too
         for (e in entries.values) {
+            check?.invoke()
             val d = (orNull { objectAt(e) }?.obj as? PdfStream)?.dict ?: continue
             if (d.name("Type") == "XRef") trailers.add(e.offset to d)
         }
@@ -374,6 +381,7 @@ class PdfFile(val buf: ByteArray) {
      * file (as a rebuild would find it), unless [strict].
      */
     fun objectAt(e: Entry, strict: Boolean = false): IndirectObject? {
+        check?.invoke()
         if (e.compressed) return null
         if (e.offset >= 0) {
             parseAt(e.offset, e.num)?.let { return it }
@@ -408,11 +416,8 @@ class PdfFile(val buf: ByteArray) {
         val e = entries[num] ?: return null
         if (e === FREE) return null
         if (!e.compressed) return objectAt(e)?.obj
-        return objectStreamPairs(e.stream).let { pairs ->
-            val i = if (e.index in pairs.indices && pairs[e.index].first == num) e.index
-            else pairs.indexOfFirst { it.first == num }
-            if (i < 0) null else objectInStream(e.stream, i)
-        }
+        val i = objStm(e.stream)?.indexOf(num, e.index) ?: -1
+        return if (i < 0) null else objectInStream(e.stream, i)
     }
 
     fun resolve(o: PdfObject?, depth: Int = 0): PdfObject? =
@@ -447,7 +452,7 @@ class PdfFile(val buf: ByteArray) {
         lengthDepth++
         try {
             val s = objStm(e.stream) ?: return null
-            val i = if (e.index in s.pairs.indices && s.pairs[e.index].first == num) e.index else s.pairs.indexOfFirst { it.first == num }
+            val i = s.indexOf(num, e.index)
             if (i < 0) return null
             val off = s.first.toLong() + s.pairs[i].second
             return if (off in 0 until s.data.size) numberAt(s.data, off.toInt(), s.data.size) else null
@@ -467,7 +472,29 @@ class PdfFile(val buf: ByteArray) {
 
     // ---------------------------------------------------- object streams
 
-    private class ObjStm(val num: Int, val pairs: List<Pair<Int, Int>>, val data: ByteArray, val first: Int)
+    private class ObjStm(val num: Int, val pairs: List<Pair<Int, Int>>, val data: ByteArray, val first: Int) {
+        private var index: LongArray? = null // (number << 32 | position) of every pair, sorted
+
+        /**
+         * Where object [num] is in [pairs]: at [hint] (its xref entry's index)
+         * if it is there, else its first pair; -1 if it has none. (A table of
+         * the pairs is made once: a damaged file may ask for many numbers.)
+         */
+        fun indexOf(num: Int, hint: Int): Int {
+            if (hint in pairs.indices && pairs[hint].first == num) return hint
+            val ix = index ?: LongArray(pairs.size) { (pairs[it].first.toLong() shl 32) or it.toLong() }
+                .also { it.sort(); index = it }
+            // the first entry of [num]: its lowest position
+            var lo = 0
+            var hi = ix.size
+            val key = num.toLong() shl 32
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (ix[mid] < key) lo = mid + 1 else hi = mid
+            }
+            return if (lo < ix.size && (ix[lo] shr 32) == num.toLong()) (ix[lo] and 0xffffffffL).toInt() else -1
+        }
+    }
 
     private val objStmCache = LinkedHashMap<Int, ObjStm>(16, 0.75f, true)
     private var objStmCacheBytes = 0L

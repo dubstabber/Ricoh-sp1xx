@@ -39,14 +39,27 @@ sealed class Document(context: Context, val name: String, val dir: File, val not
     open fun remarks(paper: Paper, styles: Styles): String = ""
 
     /**
+     * The document is no longer shown (another replaced it): work being done
+     * for it stops (a bold copy being made: the original prints) and no more
+     * is started. Not for a document a print job still reads.
+     */
+    open fun close() {}
+
+    /**
      * [password] opens [file] through Android's renderer; files decrypted by
      * [PdfDecryptor] need none.
      */
     class Pdf(context: Context, name: String, dir: File, note: String, val file: File, val pages: Int, private val password: String?) :
         Document(context, name, dir, note) {
+        // guarded by this (held briefly; remarks() and noTextToBold() take it too)
         private val bolded = HashMap<Int, File>()      // bold copies made, by level
         private val boldNotes = HashMap<Int, String>() // what to tell about them (why one failed, say)
         private val noText = HashSet<Int>()            // levels at which there was no text to make bold
+        private var closed = false
+        private var making: PdfBold.Stop? = null       // stops the copy being made
+
+        /** Held while a bold copy is made: one at a time (they share the decrypted copy). */
+        private val maker = Any()
 
         override fun pageCount(paper: Paper, styles: Styles) = pages
 
@@ -62,20 +75,36 @@ sealed class Document(context: Context, val name: String, val dir: File, val not
         fun noTextToBold(styles: Styles): Boolean =
             styles.pdfBold > 0 && synchronized(this) { styles.pdfBold in noText }
 
+        override fun close() {
+            synchronized(this) {
+                closed = true
+                making?.cancel()
+            }
+        }
+
         /**
          * The copy with bold text at [level], made once (worker thread; an
          * encrypted file is decrypted first); null if it cannot be made, and
-         * then the original prints.
+         * then the original prints. It is made without holding the lock that
+         * [remarks] and [noTextToBold] take; a thread that wants a copy while
+         * one is being made waits for it. [close] stops it.
          */
-        @Synchronized
-        private fun bold(level: Int): File? {
-            bolded[level]?.let { if (it.exists()) return it }
-            if (level in boldNotes && level !in bolded) return null // failed already
+        private fun bold(level: Int): File? = synchronized(maker) {
+            val stop = PdfBold.Stop()
+            synchronized(this) {
+                if (closed) return null
+                bolded[level]?.let { if (it.exists()) return it }
+                if (level in boldNotes && level !in bolded) return null // failed already
+                making = stop
+            }
             val out = File(dir, "bold-$level.pdf")
             val strength = Styles.BOLD_STRENGTHS[level.coerceIn(1, Styles.BOLD_STRENGTHS.size - 1)]
+            var made: File? = null
+            var note: String? = null
+            var none = false // no text at all
             try {
                 val stats = try {
-                    PdfBold.make(file, strength, out)
+                    PdfBold.make(file, strength, out, stop)
                 } catch (_: PdfBold.Encrypted) { // opened by Android's renderer: our decryptor gives a plain copy
                     val plain = File(dir, "plain.pdf")
                     if (!plain.exists()) when (val r = PdfDecryptor.decrypt(file, password ?: "", plain)) {
@@ -83,28 +112,38 @@ sealed class Document(context: Context, val name: String, val dir: File, val not
                         PdfDecryptor.Result.WrongPassword -> throw IOException(context.getString(R.string.pdf_encryption_cannot_removed))
                         is PdfDecryptor.Result.Unsupported -> throw IOException(r.reason)
                     }
-                    PdfBold.make(plain, strength, out)
+                    PdfBold.make(plain, strength, out, stop)
                 }
                 if (stats.shows == 0) { // nothing changed: the original prints
                     out.delete()
-                    boldNotes[level] = context.getString(if (stats.unreadable > 0)
+                    note = context.getString(if (stats.unreadable > 0)
                         R.string.bold_unreadable_parts else R.string.no_text_to_bold)
-                    if (stats.unreadable == 0) noText += level
-                    return null
+                    none = stats.unreadable == 0
+                } else {
+                    val n = PdfSource(out).use { it.pageCount }
+                    if (n != pages) throw IOException(context.getString(R.string.bold_copy_page_count, n, pages))
+                    if (stats.unreadable > 0) note = context.getString(R.string.some_text_not_bold)
+                    made = out
                 }
-                val n = PdfSource(out).use { it.pageCount }
-                if (n != pages) throw IOException(context.getString(R.string.bold_copy_page_count, n, pages))
-                if (stats.unreadable > 0) boldNotes[level] = context.getString(R.string.some_text_not_bold)
-                bolded[level] = out
-                return out
+            } catch (_: PdfBold.Cancelled) { // closed: nothing to tell
+                out.delete()
+            } catch (_: PdfBold.TooLong) {
+                out.delete()
+                note = context.getString(R.string.bold_failed, context.getString(R.string.pdf_takes_too_long))
             } catch (e: Exception) {
                 out.delete()
-                boldNotes[level] = context.getString(R.string.bold_failed, e.message ?: e)
+                note = context.getString(R.string.bold_failed, e.message ?: e)
             } catch (_: OutOfMemoryError) {
                 out.delete()
-                boldNotes[level] = context.getString(R.string.bold_too_large)
+                note = context.getString(R.string.bold_too_large)
             }
-            return null
+            synchronized(this) {
+                making = null
+                note?.let { boldNotes[level] = it }
+                if (none) noText += level
+                made?.let { bolded[level] = it }
+            }
+            made
         }
     }
 

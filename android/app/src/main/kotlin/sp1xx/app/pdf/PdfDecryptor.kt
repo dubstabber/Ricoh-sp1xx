@@ -25,7 +25,13 @@ object PdfDecryptor {
         class Unsupported(val reason: String, val noPasswordHelps: Boolean, val encrypted: Boolean = false) : Result()
     }
 
-    /** Checks [password] (user or owner) and writes the decrypted [input] to [output]. */
+    /**
+     * Checks [password] (user or owner) and writes the decrypted [input] to
+     * [output]. Returns [Result.Decrypted], [Result.WrongPassword] or a
+     * [Result.Unsupported] (also for a damaged, too large or unencrypted
+     * file, and a full disk); throws an IOException when [input] cannot be
+     * read.
+     */
     fun decrypt(input: File, password: String, output: File): Result {
         // too large for us is not too large for Android's renderer: a password may still help there
         if (input.length() > MAX_INPUT) return Result.Unsupported("The PDF is too large to decrypt here.", false)
@@ -44,10 +50,15 @@ object PdfDecryptor {
         }
         val encRef = pdf.trailer["Encrypt"]
             ?: return Result.Unsupported("The PDF is not encrypted, but it cannot be opened.", true)
-        val enc = pdf.resolve(encRef) as? PdfDict
-            ?: return Result.Unsupported("The PDF's encryption dictionary is missing.", false, encrypted = true)
-        val ids = pdf.resolve(pdf.trailer["ID"]) as? PdfArray
-        val id0 = (pdf.resolve(ids?.items?.firstOrNull()) as? PdfString)?.bytes ?: ByteArray(0)
+        // (they may be in an object stream that cannot be read: damaged, as below)
+        val (enc, id0) = try {
+            val enc = pdf.resolve(encRef) as? PdfDict
+                ?: return Result.Unsupported("The PDF's encryption dictionary is missing.", false, encrypted = true)
+            val ids = pdf.resolve(pdf.trailer["ID"]) as? PdfArray
+            enc to ((pdf.resolve(ids?.items?.firstOrNull()) as? PdfString)?.bytes ?: ByteArray(0))
+        } catch (e: PdfException) {
+            return Result.Unsupported("The PDF is damaged (${e.message}).", false, encrypted = true)
+        }
         try {
             val sec = try {
                 StandardSecurity.read(enc, id0) { pdf.resolve(it) } // never encrypted themselves
