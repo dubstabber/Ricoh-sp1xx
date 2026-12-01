@@ -53,7 +53,9 @@ else
     elif command -v apt-get >/dev/null 2>&1; then
       echo "Install with: sudo apt-get install build-essential libcups2-dev libusb-1.0-0-dev libjbig-dev gettext"
     elif command -v apk >/dev/null 2>&1; then
-      echo "Install with: doas apk add build-base cups-dev libusb-dev python3 gettext"
+      echo "Install with: doas apk add build-base cups cups-dev libusb-dev pkgconf python3 gettext"
+    elif command -v pacman >/dev/null 2>&1; then
+      echo "Install with: sudo pacman -S --needed base-devel cups libusb jbigkit"
     fi
     exit 1
   fi

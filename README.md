@@ -96,10 +96,31 @@ New features ported from the Windows driver:
 
 ## Installing
 
-Build dependencies — Fedora: `sudo dnf install gcc make cups-devel
-jbigkit-devel libusb1-devel`; Debian/Ubuntu: `sudo apt install
-build-essential libcups2-dev libjbig-dev libusb-1.0-0-dev`. The utility needs
-`python3-pyside6` (or `pip install PySide6`) and `python3-cups`.
+Build dependencies:
+
+```sh
+# Fedora
+sudo dnf install gcc make cups-devel jbigkit-devel libusb1-devel gettext
+# Debian, Ubuntu
+sudo apt install build-essential libcups2-dev libjbig-dev libusb-1.0-0-dev gettext
+# Arch Linux
+sudo pacman -S --needed base-devel cups libusb jbigkit
+sudo systemctl enable --now cups.service
+# Alpine, postmarketOS
+doas apk add build-base cups cups-dev libusb-dev pkgconf gettext python3
+doas adduser root lpadmin
+doas rc-update add cupsd default && doas rc-service cupsd start
+```
+
+Alpine does not package jbigkit: `install.sh` downloads its source
+(checksum-verified) and builds it in. CUPS there lets only the `lpadmin`
+group change printers, and root is not in it, hence the `adduser` line.
+On Arch, `base-devel` already brings `gettext` and `pkgconf`.
+
+The utility (`ricoh-monitor`) needs PySide6 and pycups: `python3-pyside6`
+(or `pip install PySide6`) and `python3-cups` on Fedora and Debian,
+`pyside6` and `python-pycups` on Arch, `py3-pyside6` and `py3-pycups` on
+Alpine.
 
 ```sh
 ./install.sh            # build, install, migrate existing Ricoh queues
@@ -237,15 +258,17 @@ bottom 2.4 mm or less of the glass is lost.
 
 With the printer on an always-on Linux machine (a small board, an old
 laptop, or a PinePhone on a USB-C dock running postmarketOS), other
-computers and phones on the local network can print and scan through it:
+computers and phones on the local network can print and scan through it.
+[PRINT-SERVER.md](PRINT-SERVER.md) is a step-by-step guide, from the
+packages to connecting each device and troubleshooting; in short:
 
 ```sh
 ./install.sh         # the driver, as on any machine
 ./server-setup.sh    # share the printers and the scanner
 ```
 
-On postmarketOS or Alpine, first run `doas apk add build-base cups-dev
-libusb-dev python3 sane-saned sane-backend-ricoh2 sane-udev sane-utils` and
+On postmarketOS or Alpine, first run `doas apk add build-base cups cups-dev
+libusb-dev pkgconf gettext python3 sane-saned sane-backend-ricoh2 sane-udev sane-utils` and
 `doas adduser root lpadmin`: CUPS there lets only the `lpadmin` group change
 printers, and root is not in it. jbigkit is not packaged there, so
 `install.sh` downloads its source (checksum-verified) and builds it in.
