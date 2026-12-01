@@ -178,6 +178,8 @@ class ScanPanel(QWidget):
         self.net_hosts = []      # print servers: SANE's net backend asks them
         self.server_busy = None  # the window's: host -> "printing" or None
         #                          (blocks: asked on a worker)
+        self.printing_on = None  # the window's: SANE device -> its printer
+        #                          gets a job from the Print tab now
         self.checking = False    # asking a print server before a scan there
         self.options = {}
         self.proc = None         # the running scanimage
@@ -566,6 +568,8 @@ class ScanPanel(QWidget):
         if not self.folder():
             self.say(_("Choose a folder for the scans first."))
             return
+        if self._printing_there(dev):
+            return
         host = scanner.split_net(dev)[0]
         if host and self.server_busy and \
                 any(scanner.same_host(host, h) for h in self.net_hosts):
@@ -595,10 +599,20 @@ class ScanPanel(QWidget):
             "the job off.") % host)
         elif self.quitting or dev != self.device_box.currentData():
             self.say("")
-        else:
+        elif not self._printing_there(dev):  # (it may have started meanwhile)
             self._scan(dev)
             return
         self._now_idle()
+
+    def _printing_there(self, dev):
+        """The Print tab prepares or sends a job for the printer of `dev`:
+        a scan starting now would reset it (SANE's ricoh2 does) and break
+        the job off. Says so."""
+        if self.printing_on is None or not self.printing_on(dev):
+            return False
+        self.say(_("The Print tab is printing on this printer: scan when "
+                   "the job has finished."))
+        return True
 
     def _scan(self, dev):
         exe = scanner.scanimage_path()

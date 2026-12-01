@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from . import __version__, cupsq, device, remote, scanpanel
+from . import (__version__, cupsq, device, printpanel, remote, scanner,
+               scanpanel)
 from .i18n import _
 from .printer_text import translate as printer_text
 
@@ -773,6 +774,7 @@ class MainWindow(QMainWindow):
             QStyle.SP_ComputerIcon))
         self.printers = []
         self.queues = []
+        self.cups_problem = None  # why the CUPS queues cannot be read
         self.last_status = None
         self.busy = None          # serial whose status request is running
         self.gen = 0              # bumped on every selection change
@@ -810,15 +812,24 @@ class MainWindow(QMainWindow):
         root.addLayout(top)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._status_tab(), _("Status"))
-        self.tabs.addTab(self._joblog_tab(), _("Job Log"))
+        self.status_page = self._status_tab()
+        self.joblog_page = self._joblog_tab()
+        self.info_page = self._info_tab()
+        self.tabs.addTab(self.status_page, _("Status"))
+        self.tabs.addTab(self.joblog_page, _("Job Log"))
         self.tabs.addTab(self._usertool_tab(), _("User Tool"))
         self.tabs.addTab(self._defaults_tab(), _("Print Defaults"))
-        self.tabs.addTab(self._info_tab(), _("System Info"))
+        self.tabs.addTab(self.info_page, _("System Info"))
         self.scan_panel = scanpanel.ScanPanel()
         self.scan_panel.busy_changed.connect(self._scan_busy)
         self.scan_panel.server_busy = self._busy_on
+        self.scan_panel.printing_on = self.printing_on
         self.tabs.addTab(self.scan_panel, _("Scan"))
+        self.print_panel = printpanel.PrintPanel()
+        self.print_panel.scanning_on = self.scanning_on
+        self.print_panel.server_busy = self._busy_on
+        self.print_panel.queue_changed.connect(self.refresh_queue)
+        self.tabs.addTab(self.print_panel, _("Print"))
         self.tabs.currentChanged.connect(self._tab_changed)
         root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
@@ -1229,8 +1240,9 @@ class MainWindow(QMainWindow):
                 found = device.list_printers()
             except device.DeviceError as e:
                 found, err = [], str(e)
-            qs = cupsq.queues() if cupsq.available() else []
-            return found, qs, err
+            ok = cupsq.available()
+            qs = cupsq.queues() if ok else []
+            return found, qs, err, None if ok else cupsq.unavailable_text()
         self.refresh_btn.setEnabled(False)
         submit(work, self._discovered, self._discover_failed)
 
@@ -1239,7 +1251,7 @@ class MainWindow(QMainWindow):
         self.error(msg)
 
     def _discovered(self, result):
-        found, qs, err = result
+        found, qs, err, self.cups_problem = result
         self.refresh_btn.setEnabled(True)
         self.discover_error = err
         if err:
@@ -1311,14 +1323,16 @@ class MainWindow(QMainWindow):
         self.refresh_status()
         self.refresh_queue()
         self._load_defaults()
-        if self.tabs.currentIndex() == 1:
+        if self.tabs.currentWidget() is self.joblog_page:
             self.refresh_joblog()
-        if self.tabs.currentIndex() == 4:
+        if self.tabs.currentWidget() is self.info_page:
             self.refresh_info()
         if self.scan_panel.scanning() and (self.current() or {}).get(
                 "connected"):
             self.banner.show_status("busy", _("Scanning…"))
         self.scan_panel.set_printer(self.current())
+        self.print_panel.set_printer(self.current(), self.current_queue(),
+                                     self.cups_problem)
 
     def _tick(self):
         self.refresh_status()
@@ -1327,13 +1341,16 @@ class MainWindow(QMainWindow):
         self.queue_busy = True
 
         def work():  # cups.Connection() can block: keep it off the GUI thread
-            return cupsq.queues() if cupsq.available() else []
+            if cupsq.available():
+                return cupsq.queues(), None
+            return [], cupsq.unavailable_text()
 
-        def done(qs):
+        def done(result):
             self.queue_busy = False
-            self.queues = qs
+            self.queues, self.cups_problem = result
             self.refresh_queue()
             q = self.current_queue()
+            self.print_panel.set_printer(self.current(), q, self.cups_problem)
             sig = (q.name, q.uses_new_driver) if q else None
             if sig != self.queue_sig:  # queue appeared/changed driver
                 self._load_defaults()
@@ -1344,33 +1361,74 @@ class MainWindow(QMainWindow):
         submit(work, done, fail)
 
     def _tab_changed(self, index):
-        if index == 1:
+        page = self.tabs.widget(index)
+        if page is self.joblog_page:
             self.refresh_joblog()
-        elif index == 4:
+        elif page is self.info_page:
             self.refresh_info()
-        elif self.tabs.widget(index) is self.scan_panel:
+        elif page is self.scan_panel:
             self.scan_panel.activate()
+        elif page is self.print_panel:
+            self.print_panel.activate()
 
     def _scan_busy(self, busy):
         """No printer queries while the scanner runs (the firmware may well
         handle both, but there is no need to find out during a scan)."""
         if self.quitting:
             return
+        self.print_panel.scan_changed()  # no printing there meanwhile
         if busy:
             self.banner.show_status("busy", _("Scanning…"))
             return
         self.refresh_status()
-        if self.tabs.currentIndex() == 1:
+        if self.tabs.currentWidget() is self.joblog_page:
             self.refresh_joblog()
-        elif self.tabs.currentIndex() == 4:
+        elif self.tabs.currentWidget() is self.info_page:
             self.refresh_info()
 
+    def _scans_on(self, p, dev):
+        """SANE device `dev` is the scanner of printer entry `p`: through
+        its print server's saned, or the USB printer's own scanner (a local
+        Ricoh scanner when it cannot be told which printer it is)."""
+        dev = dev or ""
+        host = scanner.split_net(dev)[0]
+        if p.get("remote"):
+            return scanner.same_host(host, p["remote"]["host"])
+        if host or not p.get("connected"):
+            return False
+        sp = self.scan_panel
+        i = scanner.match_printer(sp.scanners or [], p)
+        if i is not None:
+            return sp.scanners[i]["name"] == dev
+        return scanner.is_ricoh2(dev)
+
+    def scanning_on(self, p):
+        """This app's Scan tab scans on printer entry `p` now."""
+        sp = self.scan_panel
+        return bool(p) and sp.scanning() and self._scans_on(p, sp.scan_device)
+
+    def printing_on(self, dev):
+        """The Print tab prepares or sends a job for the printer whose
+        scanner SANE device `dev` is."""
+        p = self.print_panel.printing_to()
+        return bool(p) and bool(dev) and self._scans_on(p, dev)
+
+    def open_files(self, paths):
+        """`ricoh-monitor FILE...`: the Print tab with the files."""
+        self.tabs.setCurrentWidget(self.print_panel)
+        self.print_panel.open_paths(paths)
+
     def quitting_now(self):
-        """aboutToQuit: stop polling, then end a scan or save cleanly."""
+        """aboutToQuit: stop polling, then end a scan, a save or a print
+        job cleanly."""
         self.quitting = True
         self.timer.stop()
         remote.abort()  # a print server's answer is not waited for
+        # The print job first: the scan's end below may wait for workers,
+        # and a job rendering meanwhile would then go to CUPS.
+        self.print_panel.shutdown(wait=False)
         self.scan_panel.shutdown()
+        self.print_panel.shutdown()
 
     def _wait_for_scan(self, title):
         if self.scan_panel.scanning():
@@ -1531,7 +1589,7 @@ class MainWindow(QMainWindow):
         # light, which is easy to miss: bring the instructions to the front.
         flip = st.get("code") == 102036
         if flip and not self.flip_shown:
-            self.tabs.setCurrentIndex(0)
+            self.tabs.setCurrentWidget(self.status_page)
             self.showNormal()
             self.raise_()
             self.activateWindow()
@@ -1582,12 +1640,15 @@ class MainWindow(QMainWindow):
 
         def work():
             return (cupsq.jobs(q.name), cupsq.jobs(q.name, "completed", 20))
-        submit(work, lambda r: self._show_jobs(r, gen), self.error)
+        submit(work, lambda r: self._show_jobs(r, gen, q.name), self.error)
 
-    def _show_jobs(self, result, gen):
+    def _show_jobs(self, result, gen, queue=None):
         if not self._fresh(gen):
             return
         active, done = result
+        if queue:  # the Print tab's job stays cancellable while listed
+            self.print_panel.jobs_listed(queue, {j.get("job-id")
+                                                 for j in active})
         rows = [(j["job-id"], j.get("job-name", ""),
                  j.get("job-originating-user-name", ""),
                  cupsq.JOB_STATES.get(j.get("job-state"), "?"))
@@ -1880,17 +1941,59 @@ class MainWindow(QMainWindow):
             event.accept()
 
 
+def file_args(args):
+    """The files named on the command line (after Qt took its options):
+    paths or file: URLs (of this computer); "--" ends the options."""
+    files, options = [], True
+    for a in args:
+        if options and a == "--":
+            options = False
+        elif options and a.startswith("-"):
+            continue  # an option this program does not have
+        elif a.startswith("file:"):
+            files.append(printpanel.local_file(a))
+        else:
+            files.append(os.path.abspath(a))
+    return [f for f in files if f]
+
+
+def qt_argv(argv):
+    """`argv` for QApplication: PySide crashes on an argument that is not
+    UTF-8 (a file name: Python keeps its bytes as surrogates), so their
+    stray bytes are replaced."""
+    return [a.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+            for a in argv]
+
+
+def kept_args(argv, safe, remaining):
+    """The arguments of `argv` that Qt left (`remaining`, of `safe` =
+    qt_argv(argv)): Qt only takes its own options out, so the others come
+    in the same order."""
+    out, i = [], 0
+    for a, s in zip(argv, safe):
+        if i < len(remaining) and remaining[i] == s:
+            out.append(a)
+            i += 1
+    return out if i == len(remaining) else list(remaining)
+
+
 def main(argv=None):
-    app = QApplication(argv or sys.argv)
+    argv = list(argv or sys.argv)
+    safe = qt_argv(argv)
+    app = QApplication(safe)
     app.setApplicationName("Ricoh SP 1xx Monitor")
     app.setDesktopFileName("ricoh-monitor")
     qt_translator = QTranslator(app)
     if qt_translator.load(QLocale(), "qtbase", "_",
                           QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
         app.installTranslator(qt_translator)
+    # ricoh-monitor FILE...: print
+    files = file_args(kept_args(argv, safe, app.arguments())[1:])
     win = MainWindow()
     app.aboutToQuit.connect(win.quitting_now)
     win.show()
+    if files:
+        win.open_files(files)
     shot = os.environ.get("RICOH_MONITOR_SCREENSHOT")
     if shot:  # testing aid: save a screenshot of each tab, then quit
         delay = int(os.environ.get("RICOH_MONITOR_DELAY", "3000"))

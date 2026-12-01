@@ -2443,6 +2443,1177 @@ class Install(unittest.TestCase):
         self.assertNotIn("No existing queue found.", out)
 
 
+def _pdf_modules():
+    sys.path.insert(0, os.path.join(ROOT, "gui"))
+    try:
+        from ricoh_monitor import pdfbold, pdffile, pdfsecurity, pdfsyntax  # no Qt needed
+        return pdfbold, pdffile, pdfsecurity, pdfsyntax
+    finally:
+        sys.path.pop(0)
+
+
+PDF_CORPUS = os.path.join(ROOT, "android", "app", "src", "test", "resources", "pdf")
+
+
+class PdfBold(unittest.TestCase):
+    """The PDF "Bold text" rewrite and decryptor (gui/ricoh_monitor/pdf*.py),
+    ported from the Android app with its tests (PdfBoldTest.kt, and the
+    corpus checks of PdfDecryptorTest.kt)."""
+
+    pdfbold, pdffile, pdfsecurity, syn = _pdf_modules()
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pdfbold-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ------------------------------------------------------------ PDFs
+
+    @staticmethod
+    def pdf(content, resources="", more=(), filter=None, encode=None, page=""):
+        """A one-page PDF: [content] streams, page [resources] (a dictionary
+        body), [more] objects from number 6."""
+        def latin1(s):
+            return s.encode("latin-1")
+        encode = encode or latin1
+        objs = []
+        nums = [6 + len(more) + i for i in range(len(content))]
+        objs.append(latin1("<< /Type /Catalog /Pages 2 0 R >>"))
+        objs.append(latin1("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"))
+        objs.append(latin1(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents [%s] "
+            "/Resources << /Font << /F1 5 0 R >> %s >> %s>>"
+            % (" ".join("%d 0 R" % n for n in nums), resources, page)))
+        objs.append(latin1("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"))  # 4: unused
+        objs.append(latin1("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"))  # 5
+        objs += [latin1(m) for m in more]
+        for c in content:
+            data = encode(c)
+            head = "<< /Length %d%s >>\nstream\n" % (len(data), " /Filter " + filter if filter else "")
+            objs.append(latin1(head) + data + b"\nendstream")
+        out = bytearray(b"%PDF-1.7\n")
+        offs = []
+        for i, o in enumerate(objs):
+            offs.append(len(out))
+            out += b"%d 0 obj\n" % (i + 1) + o + b"\nendobj\n"
+        x = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+        for o in offs:
+            out += b"%010d 00000 n \n" % o
+        out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+        return bytes(out)
+
+    @staticmethod
+    def form(content):
+        """A form XObject's object body with [content]."""
+        return ("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << "
+                "/F1 5 0 R >> >> /Length %d >>\nstream\n%s\nendstream" % (len(content), content))
+
+    def bold(self, data, strength=0.04):
+        """(the page's content, stats, the copy as a PdfFile)."""
+        out = os.path.join(self.tmp, "bold.pdf")
+        stats = self.pdfbold.make_bytes(data, strength, out)
+        with open(out, "rb") as f:
+            pdf = self.pdffile.PdfFile(f.read())
+        pdf.open(None)
+        self.assertFalse(pdf.repaired, "the copy's xref is broken")
+        root = pdf.resolve(pdf.trailer.get("Root"))
+        page = pdf.resolve(pdf.resolve(pdf.resolve(root.get("Pages")).get("Kids")).items[0])
+        c = pdf.resolve(page.get("Contents"))
+        if type(c) is self.syn.PdfStream:
+            streams = [c]
+        elif type(c) is self.syn.PdfArray:
+            streams = [pdf.resolve(it) for it in c.items]
+        else:
+            streams = []
+        return "\n".join(pdf.decode(s).decode("latin-1") for s in streams), stats, pdf
+
+    def form_text(self, pdf, num):
+        return self.ops(pdf.decode(pdf.resolve(self.syn.PdfRef(num, 0))).decode("latin-1"))
+
+    @staticmethod
+    def ops(s):
+        """The operators of [s], white space collapsed (for "contains" checks)."""
+        return re.sub(r"[ \t\n\x0b\x0c\r]+", " ", s).strip(" \t\n\x0b\x0c\r")
+
+    # ----------------------------------------------------------- tests
+
+    def test_plain_text_is_filled_and_stroked_in_its_colour(self):
+        content, stats, _ = self.bold(self.pdf(["BT /F1 12 Tf 0 0 1 rg 10 10 Td (Hello) Tj ET"]))
+        c = self.ops(content)
+        self.assertTrue(c.startswith("q BT"), c)
+        self.assertIn("2 Tr [] 0 d 1 j 0 0 1 RG 0.48 w (Hello) Tj ET Q", c)
+        self.assertEqual(stats.shows, 1)
+
+    def test_state_used_after_the_text_object_is_kept(self):
+        # a font, a fill colour and a line width set inside BT and used after it (all legal)
+        content, stats, _ = self.bold(self.pdf(
+            ["BT /F1 12 Tf 1 0 0 rg 3 w (a) Tj ET 0 0 10 10 re f 0 0 m 5 5 l S BT (b) Tj ET"]))
+        c = self.ops(content)
+        # after the first Q the document's own state comes back before the drawing
+        after_q = c[c.index("Q") + 1:c.index("re f")]
+        self.assertTrue("/F1 12 Tf" in after_q and "1 0 0 rg" in after_q and "3 w" in after_q, after_q)
+        # the second text object uses the font set in the first: still bold
+        self.assertEqual(stats.shows, 2)
+
+    def test_the_leading_set_by_TD_is_kept(self):
+        # TD sets the leading that T* uses later
+        content, _, _ = self.bold(self.pdf(
+            ["BT /F1 12 Tf 10 700 Td (a) Tj 0 -14 TD (b) Tj ET BT 10 600 Td (c) Tj T* (d) Tj ET"]))
+        c = self.ops(content)
+        after_q = c[c.index("ET Q") + 4:c.index("BT 10 600")]
+        self.assertIn("14 TL", after_q)
+
+    def test_invisible_translucent_and_stroked_text_stay_as_they_are(self):
+        content, stats, _ = self.bold(self.pdf(
+            ["BT /F1 12 Tf 3 Tr (ocr) Tj ET "              # invisible (OCR layer)
+             "BT /F1 12 Tf 1 Tr (outline) Tj ET "         # stroked
+             "BT /F1 12 Tf 2 Tr 0.5 w (both) Tj ET "      # already filled and stroked
+             "/GS1 gs BT /F1 40 Tf (WATERMARK) Tj ET"],   # translucent
+            resources="/ExtGState << /GS1 << /ca 0.3 /CA 0.3 >> >>"))
+        self.assertEqual(stats.shows, 0)
+        self.assertFalse("2 Tr\n" in content and "q\nBT" in content, content)
+
+    def test_text_objects_that_outline_or_clip_stay_as_they_are(self):
+        content, stats, _ = self.bold(self.pdf(
+            ["0 0 1 RG 0.2 w BT /F1 12 Tf (a) Tj 1 Tr (b) Tj ET "   # filled, then outlined
+             "BT /F1 12 Tf 4 Tr (clip) Tj ET 0 0 50 50 re f "       # a clip (a Q would undo it)
+             "BT /F1 12 Tf 7 Tr (clip only) Tj ET"]))
+        self.assertEqual(stats.shows, 0)
+        self.assertNotIn("2 Tr", content)
+
+    def test_text_objects_holding_other_operators_stay_as_they_are(self):
+        # renderers draw these, but a q/Q around them would change what they mean
+        content, stats, _ = self.bold(self.pdf(
+            ["BT /F1 12 Tf (a) Tj 0 0 5 5 re f ET "
+             "BT q (b) Tj Q ET "
+             "BT 2 0 0 2 0 0 cm (c) Tj ET "
+             "BT (d) Tj BT (e) Tj ET "
+             "BT /F1 12 Tf (plain) Tj ET"]))
+        self.assertEqual(stats.shows, 1)
+        self.assertEqual(content.count("2 Tr"), 1)
+        self.assertIn("[] 0 d 1 j 0 G 0.48 w (plain) Tj ET Q", self.ops(content))
+
+    def test_pattern_filled_text_stays_as_it_is(self):
+        content, stats, _ = self.bold(self.pdf(
+            ["/Pattern cs /P1 scn BT /F1 12 Tf (a) Tj ET "
+             "/CS0 cs /P1 scn BT /F1 12 Tf (b) Tj ET "
+             "0 g BT /F1 12 Tf (c) Tj ET"],
+            resources="/ColorSpace << /CS0 [/Pattern /DeviceRGB] >> /Pattern << /P1 << >> >>"))
+        self.assertEqual(stats.shows, 1)
+        self.assertIn("0 G 0.48 w (c) Tj", self.ops(content))
+
+    def test_type3_text_stays_as_it_is(self):
+        # its glyphs are drawn by their own content, which would take up our stroke
+        t3 = ("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.001 0 0 0.001 0 0] "
+              "/CharProcs << >> /Encoding << /Differences [] >> /FirstChar 0 /LastChar 0 "
+              "/Widths [0] >>")
+        content, stats, _ = self.bold(self.pdf(
+            ["BT /F3 12 Tf (a) Tj ET "
+             "BT /F1 12 Tf (b) Tj /F3 12 Tf (c) Tj ET "    # after bold text: the object stays
+             "BT /F3 12 Tf (d) Tj /F1 12 Tf (e) Tj ET "    # before it: fine
+             "/GS1 gs BT (f) Tj ET"],                      # set by gs
+            resources="/Font << /F1 5 0 R /F3 6 0 R >> /ExtGState << /GS1 << /Font [6 0 R 12] >> >>",
+            more=[t3]))
+        self.assertEqual(stats.shows, 1)
+        self.assertIn("0.48 w (e) Tj ET Q", self.ops(content))
+
+    def test_translucent_strokes_and_blend_modes_stay_as_they_are(self):
+        content, stats, _ = self.bold(self.pdf(
+            ["/GS1 gs BT /F1 12 Tf (a) Tj ET "
+             "/GS2 gs BT /F1 12 Tf (b) Tj ET "
+             "/GS3 gs BT /F1 12 Tf (c) Tj ET"],
+            resources="/ExtGState << /GS1 << /CA 0.5 >> /GS2 << /CA 1 /BM /Multiply >> "
+                      "/GS3 << /BM [/Normal] >> >>"))
+        self.assertEqual(stats.shows, 1)
+        self.assertIn("0.48 w (c) Tj", self.ops(content))
+
+    def test_forms_drawn_in_several_colours_are_bold_only_if_they_come_out_the_same(self):
+        # Fm1 takes its colour from where it is drawn (red and blue); Fm2 sets its own
+        _, stats, pdf = self.bold(self.pdf(
+            ["1 0 0 rg /Fm1 Do /Fm2 Do 0 0 1 rg /Fm1 Do /Fm2 Do"],
+            resources="/XObject << /Fm1 6 0 R /Fm2 7 0 R >>",
+            more=[self.form("BT /F1 10 Tf (inherits) Tj ET"),
+                  self.form("0 g BT /F1 10 Tf (own) Tj ET")]))
+        self.assertEqual(self.form_text(pdf, 6), "BT /F1 10 Tf (inherits) Tj ET")
+        self.assertIn("0 G 0.4 w (own) Tj", self.form_text(pdf, 7))
+        self.assertEqual(stats.shows, 1)
+
+    def test_forms_in_forms_get_the_colour_they_are_drawn_in(self):
+        outer = ("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] "
+                 "/Resources << /Font << /F1 5 0 R >> /XObject << /In 7 0 R >> >> /Length 15 >>\n"
+                 "stream\n0 1 0 rg /In Do\nendstream")
+        _, stats, pdf = self.bold(self.pdf(
+            ["1 0 0 rg /Out Do /Out Do"], resources="/XObject << /Out 6 0 R >>",
+            more=[outer, self.form("BT /F1 10 Tf (inner) Tj ET")]))
+        self.assertIn("0 1 0 RG 0.4 w (inner) Tj", self.form_text(pdf, 7))
+        self.assertEqual(stats.shows, 1)
+
+    def test_forms_with_their_own_resources_do_not_take_colour_spaces_by_name(self):
+        # /CS0 is not in Fm1's own colour spaces: its text stays as it is. Fm3 has no colour
+        # spaces at all: pdfium finds /CS0 in the page's, so it can be bold.
+        content, stats, pdf = self.bold(self.pdf(
+            ["/CS0 cs 0.5 sc /Fm1 Do /Fm3 Do 0 0 1 rg BT /F1 10 Tf (x) Tj /Fm2 Do ET"],
+            resources="/ColorSpace << /CS0 [/Separation /Spot /DeviceGray << /FunctionType 2 "
+                      "/Domain [0 1] /C0 [0] /C1 [1] /N 1 >>] >> "
+                      "/XObject << /Fm1 6 0 R /Fm2 7 0 R /Fm3 8 0 R >>",
+            more=[self.form("BT /F1 10 Tf (spot) Tj ET").replace(
+                      "/Resources << ", "/Resources << /ColorSpace << /Other /DeviceRGB >> "),
+                  self.form("BT /F1 10 Tf (in text) Tj ET"), self.form("BT /F1 10 Tf (page's) Tj ET")]))
+        self.assertEqual(self.form_text(pdf, 6), "BT /F1 10 Tf (spot) Tj ET")
+        self.assertIn("/CS0 CS 0.5 SC 0.4 w (page's) Tj", self.form_text(pdf, 8))
+        # a form drawn inside a text object: that object stays, the form is bold
+        self.assertIn("BT /F1 10 Tf (x) Tj /Fm2 Do ET", self.ops(content))
+        self.assertNotIn("2 Tr", content)
+        self.assertIn("0 0 1 RG 0.4 w (in text) Tj", self.form_text(pdf, 7))
+        self.assertEqual(stats.shows, 2)
+
+    def test_forms_inside_forms_learn_every_state_they_are_drawn_in(self):
+        # F is drawn red at size 12, red at 10, then blue: its copies differ after the first two,
+        # and G (drawn by F) is drawn red and blue, so it stays as it is
+        f = ("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> "
+             "/XObject << /G 7 0 R >> >> /Length 28 >>\n"
+             "stream\nBT 200 10 Td (x) Tj ET /G Do\nendstream")
+        _, _, pdf = self.bold(self.pdf(
+            ["1 0 0 rg BT /F1 12 Tf ET /F Do BT /F1 10 Tf ET /F Do 0 0 1 rg /F Do"],
+            resources="/XObject << /F 6 0 R >>", more=[f, self.form("BT /F1 48 Tf (Gg) Tj ET")]))
+        self.assertEqual(self.form_text(pdf, 7), "BT /F1 48 Tf (Gg) Tj ET")
+
+    def test_forms_drawn_from_unreadable_content_stay_as_they_are(self):
+        # F (drawn red, then blue) cannot be parsed to its end: the states G is drawn in through
+        # it are not all known, so G stays as it is
+        f = ("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> "
+             "/XObject << /G 7 0 R >> >> /Length 26 >>\nstream\n/G Do BT /F1 10 Tf [(trunc\nendstream")
+        _, _, pdf = self.bold(self.pdf(
+            ["1 0 0 rg /F Do 0 0 1 rg /F Do"],
+            resources="/XObject << /F 6 0 R >>", more=[f, self.form("BT /F1 48 Tf (Gg) Tj ET")]))
+        self.assertEqual(self.form_text(pdf, 7), "BT /F1 48 Tf (Gg) Tj ET")
+
+    def test_content_streams_are_joined_with_a_space(self):
+        # pdfium joins a page's streams with a space: a comment at the end of one runs on into the next
+        content, _, _ = self.bold(self.pdf(["BT /F1 12 Tf (a) Tj ET % note", "0 0 300 300 re f"]))
+        self.assertIn("% note 0 0 300 300 re f", content)
+
+    def test_new_objects_do_not_take_the_numbers_of_missing_ones(self):
+        # the page refers to object 20, which does not exist: the new content stream must not become it
+        _, _, pdf = self.bold(self.pdf(["BT /F1 12 Tf (a) Tj ET"],
+                                       resources="/Properties << /P 20 0 R >>"))
+        root = pdf.resolve(pdf.trailer.get("Root"))
+        page = pdf.resolve(pdf.resolve(pdf.resolve(root.get("Pages")).get("Kids")).items[0])
+        self.assertGreater(page.get("Contents").num, 20)
+        self.assertIsNone(pdf.resolve(self.syn.PdfRef(20, 0)))
+
+    def test_colour_spaces_found_twice_are_compared_as_the_kotlin_does(self):
+        # a form's colour space by name is its caller's only if both lookups give the same
+        # object: a reference to the same one, or one object (the Kotlin compares identity,
+        # and a dictionary read twice gives new objects); else the form stays as it is
+        form = ("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << "
+                "/F1 5 0 R >> /ColorSpace %s >> /Length 22 >>\nstream\nBT /F1 10 Tf (x) Tj ET\n"
+                "endstream")
+        cases = [  # the form's and the page's /ColorSpace, object 7, expected shows
+            ("7 0 R", "7 0 R", "<< /CS0 /DeviceRGB >>", 1),
+            ("7 0 R", "7 0 R", "<< /CS0 8 0 R >>", 2),
+            ("<< /CS0 /DeviceRGB >>", "<< /CS0 /DeviceRGB >>", "<< >>", 1),
+            ("7 0 R", "7 0 R", "<< /CS0 [/CalRGB << /WhitePoint [1 1 1] >>] >>", 1),
+        ]
+        for mine, page, seven, shows in cases:
+            more = [form % mine, seven, "[/ICCBased 9 0 R]",
+                    "<< /N 3 /Length 0 >>\nstream\n\nendstream"]
+            _, stats, _ = self.bold(self.pdf(
+                ["/CS0 cs 1 0 0 sc /Fm1 Do BT /F1 10 Tf (p) Tj ET"],
+                resources="/ColorSpace %s /XObject << /Fm1 6 0 R >>" % page, more=more))
+            self.assertEqual(stats.shows, shows, seven)
+
+    def test_a_bare_sc_is_repeated_in_the_colour_space_it_works_in(self):
+        # sc with no cs: in the colour space rg (or the initial gray) chose, whatever the stroke's is
+        content, _, _ = self.bold(self.pdf(
+            ["1 0 0 RG 0.5 sc BT /F1 12 Tf (a) Tj ET 0 G 1 0 0 rg 0 1 0 sc BT /F1 12 Tf (b) Tj ET"]))
+        c = self.ops(content)
+        self.assertIn("/DeviceGray CS 0.5 SC 0.48 w (a) Tj", c)
+        self.assertIn("/DeviceRGB CS 0 1 0 SC 0.48 w (b) Tj", c)
+
+    def test_translucent_groups_and_annotations_stay_as_they_are(self):
+        # a group drawn at 30 % and an annotation at 30 %: an opaque gs inside does not make them opaque
+        def opaque_inside(f):
+            return f.replace("/Resources << ", "/Resources << /ExtGState << /O << /ca 1 >> >> ")
+        group = opaque_inside(self.form("/O gs BT /F1 9 Tf (g) Tj ET")).replace(
+            "/BBox", "/Group << /S /Transparency >> /BBox")
+
+        def page(alpha):
+            return self.bold(self.pdf(
+                ["/T gs /G Do"],
+                resources="/ExtGState << /T << /ca %s /CA %s >> >> /XObject << /G 6 0 R >>"
+                          % (alpha, alpha),
+                more=[group, "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /CA %s "
+                             "/AP << /N 8 0 R >> >>" % alpha,
+                      opaque_inside(self.form("/O gs BT /F1 9 Tf (a) Tj ET"))],
+                page="/Annots [7 0 R] "))[1]
+        self.assertEqual(page("0.3").shows, 0)
+        self.assertEqual(page("1").shows, 2)
+
+    def test_the_outline_has_no_dashes_and_round_joins(self):
+        content, _, _ = self.bold(self.pdf(["[3 1] 0 d 0 j BT /F1 12 Tf (a) Tj [2 2] 0 d (b) Tj ET"]))
+        c = self.ops(content)
+        self.assertIn("[] 0 d 1 j 0 G 0.48 w (a) Tj [2 2] 0 d [] 0 d 1 j (b) Tj ET Q", c)
+        # and the document's own dash is back after the text
+        self.assertIn("[2 2] 0 d", c[c.index("ET Q"):])
+
+    def test_inline_image_data_is_not_read(self):
+        # binary data containing "EI", "BT" and "Tj" between spaces
+        img = "BI /W 4 /H 1 /BPC 8 /CS /G ID \u00ff EI BT \u0001\u00fe EI Q"
+        content, stats, _ = self.bold(self.pdf(["q 4 0 0 1 0 0 cm %s BT /F1 9 Tf (x) Tj ET" % img]))
+        self.assertIn(img, content)
+        self.assertEqual(stats.shows, 1)
+
+    def test_inline_images_end_where_their_data_ends(self):
+        # data that holds " EI " followed by text: found by its size, or by decoding it
+        import zlib
+        raw = "a EI BT "
+        stored = zlib.compress((raw * 3).encode(), 0)  # stored: bytes as they are
+        images = [
+            "BI /W 8 /H 1 /BPC 8 /CS /G ID %s\nEI" % raw,
+            "BI /W 3 /H 1 /BPC 8 /CS /CS0 ID %s1\nEI" % raw,
+            ("BI /W 8 /H 1 /IM true ID %s\nEI" % raw).replace("/W 8", "/W 64"),
+            "BI /W 8 /H 3 /BPC 8 /CS /G /F /Fl ID " + stored.decode("latin-1") + "\nEI",
+        ]
+        for img in images:
+            content, stats, _ = self.bold(self.pdf(["q %s Q BT /F1 9 Tf (x) Tj ET" % img],
+                                                   resources="/ColorSpace << /CS0 /DeviceRGB >>"))
+            self.assertIn(img, content)
+            self.assertEqual(stats.shows, 1, img)
+
+    def test_width_follows_the_text_matrix(self):
+        content, _, _ = self.bold(self.pdf(["BT /F1 1 Tf 20 0 0 20 10 10 Tm (big) Tj ET"]))
+        self.assertIn("0.8 w (big) Tj", self.ops(content))
+
+    def test_forms_are_bold_in_the_colour_they_are_drawn_in(self):
+        _, stats, pdf = self.bold(self.pdf(["1 0 0 rg /Fm1 Do"], resources="/XObject << /Fm1 6 0 R >>",
+                                           more=[self.form("BT /F1 10 Tf (in a form) Tj ET")]))
+        self.assertIn("2 Tr [] 0 d 1 j 1 0 0 RG 0.4 w (in a form) Tj", self.form_text(pdf, 6))
+        self.assertEqual(stats.shows, 1)
+
+    def test_a_text_object_may_span_content_streams(self):
+        content, _, _ = self.bold(self.pdf(["BT /F1 10 Tf", "(split) Tj ET"]))
+        self.assertIn("q BT /F1 10 Tf 2 Tr [] 0 d 1 j 0 G 0.4 w (split) Tj ET Q", self.ops(content))
+
+    def test_every_filter_is_read(self):
+        import zlib
+        text = "BT /F1 10 Tf (filtered) Tj ET"
+
+        def flate(s):
+            return zlib.compress(s if isinstance(s, bytes) else s.encode())
+
+        def a85(b):
+            out = []
+            for i in range(0, len(b), 4):
+                n = min(4, len(b) - i)
+                v = int.from_bytes(b[i:i + n] + bytes(4 - n), "big")
+                c = []
+                for _ in range(5):
+                    c.append(chr(33 + v % 85))
+                    v //= 85
+                c = "".join(reversed(c))
+                out.append("z" if n == 4 and c == "!!!!!" else c[:n + 1])
+            return ("".join(out) + "~>").encode()
+
+        def lzw(data):
+            """LZW with EarlyChange 1, as PDF has it."""
+            out = bytearray()
+            buf = bits = 0
+            width = 9
+
+            def put(code):
+                nonlocal buf, bits
+                buf = (buf << width) | code
+                bits += width
+                while bits >= 8:
+                    out.append((buf >> (bits - 8)) & 0xFF)
+                    bits -= 8
+            table = {bytes((c,)): c for c in range(256)}
+            nxt = 258
+            put(256)
+            w = b""
+            for byte in data:
+                wc = w + bytes((byte,))
+                if wc in table:
+                    w = wc
+                    continue
+                put(table[w])
+                table[wc] = nxt
+                nxt += 1
+                if nxt + 1 >= (1 << width) and width < 12:
+                    width += 1
+                w = bytes((byte,))
+            if w:
+                put(table[w])
+            put(257)
+            if bits > 0:
+                out.append((buf << (8 - bits)) & 0xFF)
+            return bytes(out)
+
+        cases = {
+            "/FlateDecode": flate,
+            "/ASCIIHexDecode": lambda s: (s.encode().hex().upper() + ">").encode(),
+            "/RunLengthDecode": lambda s: bytes((len(s) - 1,)) + s.encode() + bytes((128,)),
+            "/ASCII85Decode": lambda s: a85(s.encode()),
+            "[/ASCII85Decode /FlateDecode]": lambda s: a85(flate(s)),
+            "/LZWDecode": lambda s: lzw(s.encode()),
+        }
+        for flt, enc in cases.items():
+            content, stats, _ = self.bold(self.pdf([text], filter=flt, encode=enc))
+            self.assertEqual(stats.shows, 1, flt)
+            self.assertIn("(filtered) Tj ET Q", self.ops(content), flt)
+
+    def test_an_object_whose_xref_offset_is_wrong_is_found_by_its_header(self):
+        # the page tree's entry points past the end of the file (readers find it by scanning)
+        good = self.pdf(["BT /F1 12 Tf (a) Tj ET"]).decode("latin-1")
+        entry = list(re.finditer(r"(?m)^\d{10} 00000 n \r?\n", good))[1]  # object 2
+        broken = (good[:entry.start()] + "4294967295 00000 n \n" + good[entry.end():]).encode("latin-1")
+        _, stats, _ = self.bold(broken)
+        self.assertEqual(stats.pages, 1)
+        self.assertEqual(stats.shows, 1)
+
+    def test_numbers_missing_from_the_copy_are_listed_as_free(self):
+        # object 4 is free but referred to: the copy's table lists it as free too (a null), not missing
+        good = self.pdf(["BT /F1 12 Tf (a) Tj ET"],
+                        resources="/Properties << /P 4 0 R >>").decode("latin-1")
+        entry = list(re.finditer(r"(?m)^\d{10} 00000 n \r?\n", good))[3]  # object 4
+        freed = (good[:entry.start()] + "0000000000 00001 f \n" + good[entry.end():]).encode("latin-1")
+        out = os.path.join(self.tmp, "freed.pdf")
+        stats = self.pdfbold.make_bytes(freed, 0.04, out)
+        self.assertEqual(stats.shows, 1)
+        with open(out, "rb") as f:
+            text = f.read().decode("latin-1")
+        table = text[text.rindex("\nxref") + 1:text.rindex("trailer")]
+        size = int(re.search(r"xref\s+0 (\d+)", table).group(1))
+        rows = re.findall(r"(\d{10}) (\d{5}) ([nf])", table)
+        self.assertEqual(len(rows), size)
+        # the free ones are linked from entry 0
+        free = int(rows[0][0])
+        seen = set()
+        while free != 0 and free not in seen:
+            seen.add(free)
+            self.assertEqual(rows[free][2], "f")
+            free = int(rows[free][0])
+        self.assertEqual(seen, {4})
+        self.assertEqual(sum(1 for r in rows if r[2] == "f") - 1, len(seen))
+
+    # ---------------------------------------------- the port's own API
+
+    def test_strengths_encryption_and_notes(self):
+        self.assertEqual(self.pdfbold.BOLD_STRENGTHS, [0.0, 0.02, 0.035, 0.055])
+        self.assertEqual(len(self.pdfbold.BOLD_LABELS), 4)
+        src = os.path.join(PDF_CORPUS, "q_r4_owner_only.pdf")  # encrypted, empty user password
+        out = os.path.join(self.tmp, "b.pdf")
+        with self.assertRaises(self.pdfbold.Encrypted):
+            self.pdfbold.make(src, 0.035, out)
+        stats = self.pdfbold.make(src, 0.035, out, password="")
+        self.assertGreater(stats.shows, 0)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["b.pdf"])  # no .plain or .part left
+        with self.assertRaises(self.pdfbold.DecryptFailed) as cm:
+            self.pdfbold.make(os.path.join(PDF_CORPUS, "q_r4_aes128_meta.pdf"), 0.035, out,
+                              password="x")
+        self.assertIs(cm.exception.result, self.pdfbold.WRONG_PASSWORD)
+        plain = os.path.join(self.tmp, "plain.pdf")
+        self.assertIs(self.pdfbold.decrypt(src, "", plain), self.pdfbold.DECRYPTED)
+        self.assertGreater(self.pdfbold.make(plain, 0.035, out).shows, 0)
+        # a scanned page (an image, no text): nothing to make bold, nothing unreadable
+        stats = self.pdfbold.make_bytes(
+            self.pdf(["q 10 0 0 10 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI Q"]),
+                                        0.035, out)
+        self.assertEqual((stats.shows, stats.unreadable), (0, 0))
+        # a filter we cannot read: an unreadable part
+        stats = self.pdfbold.make_bytes(self.pdf(["BT (a) Tj ET"], filter="/JBIG2Decode"), 0.035, out)
+        self.assertEqual((stats.shows, stats.unreadable), (0, 1))
+        with self.assertRaises(self.pdfbold.PdfError):
+            self.pdfbold.make_bytes(b"%PDF-1.7\nnothing here\n", 0.035, out)
+
+    def test_number_format_is_the_jvm_one(self):
+        fmt = self.pdfbold.fmt
+        self.assertEqual([fmt(v) for v in (0.48, 0.42000000000000004, 1.0, 0.0, -0.0, 0.00005,
+                                           1.00005, 0.12345, 12.5, float("nan"), float("inf"))],
+                         ["0.48", "0.42", "1", "0", "-0", "0.0001", "1.0001", "0.1235", "12.5",
+                          "NaN", "Infinity"])
+
+    def test_pure_python_ciphers_match(self):
+        sec = self.pdfsecurity
+        key = bytes(range(32))
+        data = bytes(range(256)) * 3
+        for n in (16, 32):
+            a = sec._PyAes(key[:n])
+            enc = a.encrypt_cbc(bytes(16), data)
+            self.assertEqual(a.decrypt_cbc(bytes(16), enc), data)
+            if sec._Cipher is not None:
+                self.assertEqual(enc, sec._aes_cbc(key[:n], bytes(16), data, True))
+        # FIPS-197 C.1
+        self.assertEqual(sec._PyAes(bytes.fromhex("000102030405060708090a0b0c0d0e0f")).encrypt_cbc(
+            bytes(16), bytes.fromhex("00112233445566778899aabbccddeeff")).hex(),
+            "69c4e0d86a7b0430d8cdb78070b4c55a")
+        self.assertEqual(sec.rc4(b"Key", b"Plaintext").hex(), "bbf316e8d940af0ad3")
+        # a whole AES-256 and RC4 file decrypted without the `cryptography` module
+        saved = sec.use_cryptography
+        try:
+            sec.use_cryptography = False
+            for name, pw in (("q_r6_aes256.pdf", "user-r6"), ("q_r3_rc4_128_objstm.pdf", "user-r3o")):
+                self.assertIs(sec.decrypt(os.path.join(PDF_CORPUS, name), pw,
+                                          os.path.join(self.tmp, "p.pdf")), sec.DECRYPTED, name)
+        finally:
+            sec.use_cryptography = saved
+
+    # ------------------------------------------------------ the corpus
+
+    @staticmethod
+    def _rows(name):
+        with open(os.path.join(PDF_CORPUS, name), encoding="utf-8") as f:
+            return [line.rstrip("\n").split("\t") for line in f
+                    if line.strip() and not line.startswith("#")]
+
+    @staticmethod
+    def _unescape(s):
+        return "" if s == "-" else s.replace("\\t", "\t").replace("\\\\", "\\")
+
+    def _pages(self, path):
+        with open(path, "rb") as f:
+            pdf = self.pdffile.PdfFile(f.read())
+        pdf.open(None)
+        root = pdf.resolve(pdf.trailer.get("Root"))
+        return pdf, pdf.resolve(root.get("Pages")).get("Count").int
+
+    def test_every_corpus_file_gets_a_bold_copy(self):
+        """
+        Every corpus file, decrypted where it is encrypted, makes a readable copy with its pages.
+        """
+        failures = []
+        n = 0
+        for f in self._rows("cases.tsv"):
+            for name, pw in ((f[0], self._unescape(f[2])), (f[1], "")):
+                n += 1
+                plain = os.path.join(self.tmp, "plain.pdf")
+                out = os.path.join(self.tmp, "bold.pdf")
+                src = os.path.join(PDF_CORPUS, name)
+                try:
+                    r = self.pdfsecurity.decrypt(src, pw, plain)
+                    inp = plain if r is self.pdfsecurity.DECRYPTED else src
+                    stats = self.pdfbold.make(inp, 0.035, out)
+                    _, a = self._pages(inp)
+                    b_pdf, b = self._pages(out)
+                    if b_pdf.repaired:
+                        failures.append("%s: broken xref" % name)
+                    if a != b:
+                        failures.append("%s: %d pages became %d" % (name, a, b))
+                    if stats.shows == 0:
+                        failures.append("%s: no text made bold" % name)
+                except Exception as e:  # noqa: BLE001
+                    failures.append("%s: %s: %s" % (name, type(e).__name__, e))
+        self.assertFalse(failures, "%d of %d:\n%s" % (len(failures), n,
+                                                       "\n".join(sorted(set(failures)))))
+
+    def _summary(self, path):
+        """What must survive decryption (PdfDecryptorTest's Summary), read from a plain file."""
+        syn = self.syn
+        with open(path, "rb") as f:
+            pdf = self.pdffile.PdfFile(f.read())
+        pdf.open(None)
+
+        def text(o):
+            r = pdf.resolve(o)
+            if r is None:
+                return ""
+            if type(r) is syn.PdfString:
+                return r.bytes.hex()
+            if type(r) is syn.PdfNumber:
+                d = r.double
+                if d is None:
+                    return r.text
+                return str(int(d)) if d == math.floor(d) else repr(d)
+            if type(r) is syn.PdfArray:
+                return "[" + ",".join(text(x) for x in r.items) + "]"
+            if type(r) is syn.PdfName:
+                return "/" + r.value
+            return type(r).__name__
+
+        def data(s):
+            d = pdf.decode(s)
+            return d if d is not None else s.data
+
+        pages = []
+
+        def collect(node, depth):
+            if type(node) is not syn.PdfDict or depth > 64:
+                return
+            kids = pdf.resolve(node.get("Kids"))
+            if type(kids) is not syn.PdfArray or node.name("Type") == "Page":
+                pages.append(node)
+            else:
+                for k in kids.items:
+                    collect(pdf.resolve(k), depth + 1)
+        collect(pdf.resolve(pdf.resolve(pdf.trailer.get("Root")).get("Pages")), 0)
+        out = []
+        for page in pages:
+            c = pdf.resolve(page.get("Contents"))
+            streams = [c] if type(c) is syn.PdfStream else \
+                [s for s in (pdf.resolve(x) for x in c.items) if type(s) is syn.PdfStream] \
+                if type(c) is syn.PdfArray else []
+            xo = {}
+            res = pdf.resolve(page.get("Resources"))
+            for kind in ("XObject", "Font"):
+                x = pdf.resolve(res.get(kind)) if type(res) is syn.PdfDict else None
+                if type(x) is not syn.PdfDict:
+                    continue
+                for k, v in x.map.items():
+                    o = pdf.resolve(v)
+                    if type(o) is syn.PdfStream:
+                        xo[kind + k] = hash(data(o))
+                    elif type(o) is syn.PdfDict:  # a font: its embedded program
+                        desc = pdf.resolve(o.get("FontDescriptor"))
+                        ff = [pdf.resolve(desc.get(n)) for n in ("FontFile", "FontFile2",
+                                                                  "FontFile3")] \
+                            if type(desc) is syn.PdfDict else []
+                        ff = [f for f in ff if type(f) is syn.PdfStream]
+                        xo[kind + k] = hash(data(ff[0])) if ff else o.name("BaseFont")
+                    else:
+                        xo[kind + k] = "-"
+            annots = pdf.resolve(page.get("Annots"))
+            ann = []
+            if type(annots) is syn.PdfArray:
+                for a in annots.items:
+                    a = pdf.resolve(a)
+                    if type(a) is syn.PdfDict:
+                        act = pdf.resolve(a.get("A"))
+                        ann.append("|".join([str(a.name("Subtype")), text(a.get("Contents")),
+                                             text(a.get("T")),
+                                             text(act.get("URI") if type(act) is syn.PdfDict else None),
+                                             text(a.get("Rect"))]))
+            out.append((text(page.get("MediaBox")), b"".join(data(s) for s in streams), xo, ann))
+        info = pdf.resolve(pdf.trailer.get("Info"))
+        info = "|".join(text(info.get(k)) for k in ("Title", "Author", "Subject", "Keywords")) \
+            if type(info) is syn.PdfDict else ""
+        return out, info, pdf
+
+    def test_damaged_files(self):
+        """
+        Damaged files (damaged.tsv): "same" decrypts to the twin's content,
+        "decrypted" decrypts (parts may be missing), "unsupported" fails
+        cleanly, "any": no exception; and whatever decrypts makes a bold copy
+        (or a clean error).
+        """
+        failures = []
+        for f in self._rows("damaged.tsv"):
+            name, twin, pw, expected = f[0], f[1], self._unescape(f[2]), f[3]
+            plain = os.path.join(self.tmp, "plain.pdf")
+            try:
+                r = self.pdfsecurity.decrypt(os.path.join(PDF_CORPUS, name), pw, plain)
+                if expected == "unsupported" and not isinstance(r, self.pdfsecurity.Unsupported):
+                    failures.append("%s: %r" % (name, r))
+                elif expected in ("decrypted", "same") and r is not self.pdfsecurity.DECRYPTED:
+                    failures.append("%s: %r" % (name, r))
+                elif expected == "same":
+                    got, got_info, got_pdf = self._summary(plain)
+                    want, want_info, _ = self._summary(os.path.join(PDF_CORPUS, twin))
+                    self.assertIsNone(got_pdf.trailer.get("Encrypt"))
+                    if got_pdf.repaired:
+                        failures.append("%s: the copy's xref is broken" % name)
+                    if got != want or got_info != want_info:
+                        failures.append("%s: not the twin's content" % name)
+                if r is self.pdfsecurity.DECRYPTED:
+                    try:
+                        self.pdfbold.make(plain, 0.035, os.path.join(self.tmp, "bold.pdf"))
+                    except self.pdfbold.PdfError:
+                        pass
+            except Exception as e:  # noqa: BLE001
+                failures.append("%s: %s: %s" % (name, type(e).__name__, e))
+        self.assertFalse(failures, "\n".join(failures))
+
+    def test_passwords(self):
+        """User and owner passwords open every encrypted corpus file; a wrong one does not, nor an
+        empty one unless the user password is empty."""
+        failures = []
+        out = os.path.join(self.tmp, "p.pdf")
+        aes256 = 0
+        for f in self._rows("cases.tsv"):
+            if not self.pdfsecurity.use_cryptography and "AES-256" in f[4]:
+                aes256 += 1  # (AES in plain Python is slow: a few of these will do)
+                if aes256 > 3:
+                    continue
+            src = os.path.join(PDF_CORPUS, f[0])
+            user, owner = self._unescape(f[2]), self._unescape(f[3])
+            for pw, want in ((user, "DECRYPTED"), (owner or user, "DECRYPTED"),
+                             ("x" + user, "WRONG_PASSWORD"),
+                             ("", "DECRYPTED" if not user else "WRONG_PASSWORD")):
+                r = self.pdfsecurity.decrypt(src, pw, out)
+                if r is not getattr(self.pdfsecurity, want):
+                    failures.append("%s %r: %r" % (f[0], pw, r))
+            with open(src, "rb") as fh:
+                if self.pdffile.PdfFile(fh.read()).repaired:
+                    failures.append("%s was rebuilt" % f[0])
+        self.assertFalse(failures, "\n".join(failures))
+
+    def test_regressions(self):
+        """The decryptor's regression files: the expected result, in reasonable time."""
+        import gzip
+        d = os.path.join(PDF_CORPUS, "regress")
+        failures = []
+        with open(os.path.join(d, "regressions.tsv"), encoding="utf-8") as fh:
+            rows = [line.rstrip("\n").split("\t") for line in fh
+                    if line.strip() and not line.startswith("#")]
+        for f in rows:
+            name, pw, expected = f[0], self._unescape(f[1]), f[2]
+            marker = f[3] if len(f) > 3 else ""
+            src = os.path.join(d, name)
+            if name.endswith(".gz"):
+                src = os.path.join(self.tmp, name[:-3])
+                with gzip.open(os.path.join(d, name)) as g, open(src, "wb") as o:
+                    o.write(g.read())
+            out = os.path.join(self.tmp, "reg.pdf")
+            t0 = time.monotonic()
+            r = self.pdfsecurity.decrypt(src, pw, out)
+            secs = time.monotonic() - t0
+            ok = {"decrypted": r is self.pdfsecurity.DECRYPTED,
+                  "wrong": r is self.pdfsecurity.WRONG_PASSWORD,
+                  "unsupported": isinstance(r, self.pdfsecurity.Unsupported),
+                  "unsupported-final": isinstance(r, self.pdfsecurity.Unsupported) and
+                  r.no_password_helps,
+                  }.get(expected, False)
+            if not ok:
+                failures.append("%s: expected %s, got %r" % (name, expected, r))
+            elif secs > 20:
+                failures.append("%s took %.1f s" % (name, secs))
+            elif r is self.pdfsecurity.DECRYPTED:
+                with open(out, "rb") as fh:
+                    copy = fh.read()
+                pdf = self.pdffile.PdfFile(copy)
+                if pdf.repaired:
+                    failures.append("%s: the copy's cross-reference table is broken" % name)
+                elif marker:
+                    m = marker.encode()
+                    pdf.open(None)
+                    if m not in copy and not any(
+                            m in (pdf.decode(s) or s.data) for s in (pdf.load(n) for n in pdf.entries)
+                            if type(s) is self.syn.PdfStream):
+                        failures.append("%s: the copy lacks %r" % (name, marker))
+        self.assertFalse(failures, "\n".join(failures))
+
+    def test_damaged_copies_do_not_hang(self):
+        """Damaged copies of corpus files give a result or a clean error, quickly."""
+        import random
+        rnd = random.Random(20261128)
+        names = [f[1] for f in self._rows("cases.tsv")][:8] + ["twin_lo_pdf17.pdf"]
+        out = os.path.join(self.tmp, "bad.pdf")
+        slow = []
+        for name in names:
+            with open(os.path.join(PDF_CORPUS, name), "rb") as fh:
+                good = fh.read()
+            for _ in range(12):
+                b = bytearray(good)
+                kind = rnd.randrange(5)
+                if kind == 0:
+                    b = b[:rnd.randrange(len(b))]
+                elif kind == 1:
+                    for _ in range(1 + rnd.randrange(20)):
+                        b[rnd.randrange(len(b))] = rnd.randrange(256)
+                elif kind == 2:
+                    at = rnd.randrange(len(b))
+                    del b[at:at + rnd.randrange(min(4096, len(b) - at) + 1)]
+                elif kind == 3:
+                    for _ in range(1 + rnd.randrange(10)):
+                        i = rnd.randrange(len(b))
+                        if 0x30 <= b[i] <= 0x39:
+                            b[i] = 0x30 + rnd.randrange(10)
+                else:
+                    at = rnd.randrange(len(b))
+                    n = rnd.randrange(min(4096, len(b) - at) + 1)
+                    b = b[:at + n] + b[at:]
+                t0 = time.monotonic()
+                try:
+                    self.pdfbold.make_bytes(bytes(b), 0.035, out)
+                except (self.pdfbold.PdfError, self.pdfbold.Encrypted):
+                    pass
+                if time.monotonic() - t0 > 5:
+                    slow.append(name)
+        self.assertFalse(slow)
+
+
+class PdfBoldLimits(unittest.TestCase):
+    """Small crafted PDFs that made the bold rewrite take minutes or
+    gigabytes (fixed: each must now take a moment), and make_isolated(),
+    which runs it in a child process with memory and time limits for the
+    app (desktops have no heap limit: the OOM killer would end the app)."""
+
+    pdfbold, pdffile, pdfsecurity, syn = _pdf_modules()
+    FONT = b"<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pdfbold-limits-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ------------------------------------------------------------ PDFs
+
+    @staticmethod
+    def build(objs, trailer=b""):
+        """A PDF of {number: body} with a classic xref; the catalog is 1 0 R."""
+        out = bytearray(b"%PDF-1.7\n")
+        offs = {}
+        for num in sorted(objs):
+            offs[num] = len(out)
+            out += b"%d 0 obj\n" % num + objs[num] + b"\nendobj\n"
+        mx = max(objs)
+        x = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (mx + 1)
+        for n in range(1, mx + 1):
+            out += (b"%010d 00000 n \n" % offs[n]) if n in offs else b"0000000000 00000 f \n"
+        out += b"trailer\n<< /Size %d /Root 1 0 R %s>>\nstartxref\n%d\n%%%%EOF\n" % (
+            mx + 1, trailer, x)
+        return bytes(out)
+
+    @staticmethod
+    def stream(data, d=b"", flate=True):
+        import zlib
+        if flate:
+            data = zlib.compress(data, 9)
+            d += b" /Filter /FlateDecode"
+        return b"<< /Length %d %s >>\nstream\n" % (len(data), d) + data + b"\nendstream"
+
+    def page(self, content, res=None, contents=b"4 0 R", more=None):
+        """One page; [content] is object 4."""
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources %s "
+                   b"/Contents %s >>" % (res or self.FONT, contents),
+                4: self.stream(content)}
+        objs.update(more or {})
+        return self.build(objs)
+
+    def self_drawing_form(self, pad_mb=0.5):
+        """A translucent group that draws itself (slow: tens of seconds)."""
+        pad = b"q Q " * int(pad_mb * (1 << 20) // 4)
+        return self.build({
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject "
+               b"<< /Me 5 0 R >> /ExtGState << /GS0 6 0 R >> >> /Contents 4 0 R >>",
+            4: self.stream(b"/Me Do", flate=False),
+            5: self.stream(b"/GS0 gs /Me Do\n" + pad, b"/Type /XObject /Subtype /Form "
+                           b"/BBox [0 0 1 1] /Group << /S /Transparency >>"),
+            6: b"<< /Type /ExtGState /ca 0.5 >>"})
+
+    def file(self, data, name="in.pdf"):
+        p = os.path.join(self.tmp, name)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def content_of(self, out):
+        """The first page's content in the copy at [out], white space collapsed."""
+        with open(out, "rb") as f:
+            pdf = self.pdffile.PdfFile(f.read())
+        pdf.open(None)
+        root = pdf.resolve(pdf.trailer.get("Root"))
+        page = pdf.resolve(pdf.resolve(pdf.resolve(root.get("Pages")).get("Kids")).items[0])
+        return PdfBold.ops(pdf.decode(pdf.resolve(page.get("Contents"))).decode("latin-1"))
+
+    def bold(self, data, seconds):
+        """make_bytes(): (stats, the copy's path), in under [seconds]."""
+        out = os.path.join(self.tmp, "out.pdf")
+        t = time.monotonic()
+        stats = self.pdfbold.make_bytes(data, 0.035, out)
+        self.assertLess(time.monotonic() - t, seconds)
+        return stats, out
+
+    # --------------------------------------------------- the findings
+
+    def test_forms_left_as_they_are_are_queued_once(self):
+        # an unreadable page drawing 4000 forms that share its resources: each form was queued
+        # again by every one before it (9 s and 1.2 GB; 8000: 39 s and 4.7 GB)
+        n = 4000
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject "
+                   b"<< " + b" ".join(b"/X%d %d 0 R" % (i, 10 + i) for i in range(n)) +
+                   b" >> >> /Contents 4 0 R >>",
+                4: b"<< /Length 3 /Filter /Foo >>\nstream\nabc\nendstream"}
+        for i in range(n):
+            objs[10 + i] = self.stream(b"q", b"/Type /XObject /Subtype /Form /BBox [0 0 1 1]", False)
+        stats, _ = self.bold(self.build(objs), 3)
+        self.assertEqual((stats.pages, stats.shows, stats.unreadable), (1, 0, 1))
+
+    def test_a_colour_too_long_to_repeat_is_not_made_bold(self):
+        # a fill colour of 262 KB repeated as the stroke in 2000 text objects: 948 bytes made
+        # 1.5 GB (and a copy no reader can open)
+        stats, out = self.bold(self.page(b"0 " * 131072 + b"g\n" +
+                                         b"BT /F1 12 Tf (a) Tj ET\n" * 2000), 3)
+        self.assertEqual((stats.shows, stats.streams), (0, 0))
+        self.assertLess(os.path.getsize(out), 4096)
+        # up to 1024 bytes, operator and all, it is repeated (no real colour comes near)
+        for length, shows in ((1024, 1), (1025, 0)):
+            fill = b"0.5 " * ((length - 2) // 4) + b"0" * ((length - 2) % 4) + b" g"
+            self.assertEqual(len(fill), length)
+            stats, _ = self.bold(self.page(fill + b"\nBT /F1 12 Tf (a) Tj ET"), 3)
+            self.assertEqual(stats.shows, shows, length)
+        # a DeviceN colour of 32 components in a named colour space
+        cs = b"[/DeviceN [" + b" ".join(b"/C%d" % i for i in range(32)) + b"] /DeviceGray 7 0 R]"
+        fill = b"/CS0 cs " + b"0.123456789 " * 32 + b"scn"
+        res = self.FONT[:-2] + b"/ColorSpace << /CS0 " + cs + b" >> >>"
+        stats, out = self.bold(self.page(fill + b" BT /F1 12 Tf (a) Tj ET", res, more={
+            7: b"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"}), 3)
+        self.assertEqual(stats.shows, 1)
+        self.assertIn("/CS0 CS " + "0.123456789 " * 32 + "SCN", self.content_of(out))
+
+    def test_pages_do_not_keep_their_copies_of_shared_resources(self):
+        # 40 pages sharing resources with a form in them: each page's copy was kept to the end
+        # (17 MB a page with a large array in them)
+        k = 40
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>",
+                2: b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % (100 + i) for i in range(k)) +
+                   b"] /Count %d >>" % k,
+                4: self.stream(b"/X0 Do", flate=False),
+                5: self.stream(b"BT /F1 12 Tf (a) Tj ET", b"/Type /XObject /Subtype /Form "
+                               b"/BBox [0 0 1 1]", False),
+                6: b"<< /XObject << /X0 5 0 R >> /Font << /F1 7 0 R >> /Foo [" + b"0 " * 1000 + b"] >>",
+                7: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
+        for i in range(k):
+            objs[100 + i] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " \
+                            b"/Resources 6 0 R /Contents 4 0 R >>"
+        pdf = self.pdffile.PdfFile(self.build(objs))
+        pdf.open(None)
+        job = self.pdfbold._Job(pdf, 0.035)
+        job.run()
+        import gc
+        gc.collect()
+        self.assertEqual((job.stats.pages, job.stats.shows), (k, 1))
+        self.assertLessEqual(len(job.res_ids), 2)  # (the form's call keeps the first page's)
+
+    def test_a_page_listing_a_large_stream_many_times_is_left_as_it_is(self):
+        # 80 times a stream of 16 MB (17 KB of file): 3.9 GB; now at most 64 MB in all
+        big = b"%" + b" " * ((1 << 20) - 2) + b"\nBT /F1 12 Tf (a) Tj ET "
+        stats, _ = self.bold(self.page(big, contents=b"[" + b"4 0 R " * 80 + b"]"), 5)
+        self.assertEqual((stats.shows, stats.unreadable), (0, 1))
+        stats, _ = self.bold(self.page(big, contents=b"[" + b"4 0 R " * 8 + b"]"), 5)
+        self.assertEqual((stats.shows, stats.unreadable), (8, 0))
+
+    def test_many_inline_images_are_skipped_in_linear_time(self):
+        # 32000 inline images in 4.6 KB of file: each one's data was searched to the end of the
+        # stream (RunLength, ASCII85: 15-18 s; Flate copied the rest of the stream: 3 s)
+        import zlib
+        for f, data in ((b"RL", b"zz"), (b"A85", b"zz"), (b"AHx", b"00"), (b"Fl", b"xx")):
+            img = b"BI /W 1 /H 1 /CS /G /BPC 8 /F /" + f + b" ID " + data + b" EI\n"
+            stats, _ = self.bold(self.page(img * 32000 + b"BT /F1 12 Tf (x) Tj ET"), 2.5)
+            self.assertEqual(stats.shows, 1, f)
+        # inline Flate data that ends where the stream does, or with data after it
+        for after in (b"", b"\nEI BT /F1 12 Tf (x) Tj ET"):
+            z = zlib.compress(b"\xff" * 300)
+            content = b"BI /W 10 /H 30 /CS /G /BPC 8 /F /Fl ID " + z + after
+            stats, _ = self.bold(self.page(content), 2)
+            self.assertEqual(stats.shows, 1 if after else 0)
+
+    def test_objects_missing_from_a_long_object_stream_are_looked_up_once(self):
+        # an object stream of 200000 pairs, all of object 9, and 4000 objects said to be in it:
+        # each lookup went through all the pairs (20 s from 1.4 KB)
+        import zlib
+        out = bytearray(b"%PDF-1.7\n")
+        offs = {}
+
+        def add(num, body):
+            offs[num] = len(out)
+            out.extend(b"%d 0 obj\n" % num + body + b"\nendobj\n")
+        add(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+        add(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        add(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources " + self.FONT +
+            b" /Contents 4 0 R >>")
+        add(4, self.stream(b"BT /F1 12 Tf (x) Tj ET", flate=False))
+        hdr = b"9 0 " * 200000
+        z = zlib.compress(hdr + b"null", 9)
+        add(5, b"<< /Type /ObjStm /N 200000 /First %d /Length %d /Filter /FlateDecode >>\n"
+               b"stream\n" % (len(hdr), len(z)) + z + b"\nendstream")
+        size = 10 + 4000
+        rows = bytearray()
+        for n in range(size + 1):
+            if n == 0:
+                rows += struct.pack(">BIH", 0, 0, 65535)
+            elif n in offs:
+                rows += struct.pack(">BIH", 1, offs[n], 0)
+            elif 10 <= n < size:
+                rows += struct.pack(">BIH", 2, 5, 0)
+            elif n == size:
+                rows += struct.pack(">BIH", 1, len(out), 0)
+            else:
+                rows += struct.pack(">BIH", 0, 0, 0)
+        z = zlib.compress(bytes(rows), 9)
+        xref = len(out)
+        out += b"%d 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Length %d /Filter " \
+               b"/FlateDecode >>\nstream\n" % (size, size + 1, len(z)) + z + \
+               b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref
+        stats, _ = self.bold(bytes(out), 4)
+        self.assertEqual(stats.shows, 1)
+
+    def test_inflating_does_not_copy_the_input_left_at_each_step(self):
+        # 60 MB stored (not compressed): the input left was copied every 64 KB (2.8 s)
+        import zlib
+        raw = os.urandom(1 << 20) * 60
+        z = zlib.compress(raw, 0)
+        t = time.monotonic()
+        self.assertEqual(self.pdffile._inflate(z), raw)
+        self.assertLess(time.monotonic() - t, 1.0)
+
+    def test_inflating_keeps_what_whole_64_kb_steps_gave_before_an_error(self):
+        # as java.util.zip with a 64 KB buffer (and the Kotlin): the step that fails is lost
+        def stored(data, final=False):
+            n = len(data)
+            return bytes([final]) + struct.pack("<HH", n, n ^ 0xFFFF) + data
+        bad = bytes([0b111])  # a last block of the type that does not exist
+        for before, kept in ((65536, 0), (65537, 65536), (65535, 0), (131072, 65536)):
+            body = b"".join(stored(b"a" * min(65535, before - i)) for i in range(0, before, 65535))
+            self.assertEqual(len(self.pdffile._inflate(b"\x78\x01" + body + bad)), kept, before)
+            # the same, read in slices of a few bytes (where one call needs more input)
+            with mock.patch.object(self.pdffile, "_IN_SLICE", 7):
+                self.assertEqual(len(self.pdffile._inflate(b"\x78\x01" + body + bad)), kept)
+
+    def test_decrypt_reports_an_encryption_dictionary_it_cannot_read(self):
+        # /Encrypt in an object stream too large to inflate: decrypt() raised PdfError
+        import zlib
+        out = bytearray(b"%PDF-1.7\n")
+        offs = {}
+
+        def add(num, body):
+            offs[num] = len(out)
+            out.extend(b"%d 0 obj\n" % num + body + b"\nendobj\n")
+        add(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+        add(2, b"<< /Type /Pages /Kids [] /Count 0 >>")
+        z = zlib.compress(b"9 0 << /Filter /Standard /V 2 /R 3 >>" + b" " * (65 << 20), 9)
+        add(8, b"<< /Type /ObjStm /N 1 /First 4 /Length %d /Filter /FlateDecode >>\nstream\n"
+            % len(z) + z + b"\nendstream")
+        rows = b"".join(struct.pack(">BIH", *(
+            (0, 0, 65535) if n == 0 else (1, offs[n], 0) if n in offs else (2, 8, 0) if n == 9
+            else (1, len(out), 0) if n == 10 else (0, 0, 0))) for n in range(11))
+        z = zlib.compress(rows)
+        xref = len(out)
+        out += b"10 0 obj\n<< /Type /XRef /Size 11 /W [1 4 2] /Root 1 0 R /Encrypt 9 0 R " \
+               b"/ID [<00><00>] /Length %d /Filter /FlateDecode >>\nstream\n" % len(z) + z + \
+               b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref
+        r = self.pdfsecurity.decrypt(self.file(bytes(out)), "x", os.path.join(self.tmp, "o.pdf"))
+        self.assertIsInstance(r, self.pdfsecurity.Unsupported)
+        self.assertTrue(r.encrypted)
+        self.assertFalse(r.no_password_helps)
+        self.assertIn("damaged", r.reason)
+
+    def test_the_colours_of_a_document_are_not_kept_after_it(self):
+        # the stroke colours were kept in a module-wide cache (105 MB after a 125 KB file)
+        content = b"".join(b"0.%06d g BT /F1 12 Tf (a) Tj ET\n" % i for i in range(300))
+        stats, _ = self.bold(self.page(content), 5)
+        self.assertEqual(stats.shows, 300)
+
+        def strings(o):
+            if isinstance(o, str):
+                yield o
+            elif isinstance(o, (tuple, list, set, frozenset)):
+                for x in o:
+                    yield from strings(x)
+            elif isinstance(o, dict):
+                for k, v in o.items():
+                    yield from strings(k)
+                    yield from strings(v)
+        kept = [s for v in vars(self.pdfbold).values() if isinstance(v, (dict, list, set))
+                for s in strings(v) if "0.000123" in s]
+        self.assertEqual(kept, [])
+
+    # ---------------------------------------------------- make_isolated
+
+    def test_make_isolated_gives_what_make_gives(self):
+        data = PdfBold.pdf(["BT /F1 12 Tf 0 0 1 rg 10 10 Td (Hello) Tj ET"])
+        src = self.file(data)
+        a, b = (os.path.join(self.tmp, n) for n in ("a.pdf", "b.pdf"))
+        s1 = self.pdfbold.make(src, 0.035, a)
+        s2 = self.pdfbold.make_isolated(src, 0.035, b)
+        self.assertEqual(repr(s1), repr(s2))
+        with open(a, "rb") as f1, open(b, "rb") as f2:
+            self.assertEqual(f1.read(), f2.read())
+        # and its errors
+        with open(os.path.join(PDF_CORPUS, "cases.tsv"), encoding="utf-8") as f:
+            enc = [r for r in (line.rstrip("\n").split("\t") for line in f)
+                   if len(r) > 2 and r[0][:1] not in ("", "#") and r[2] not in ("", "-")][0]
+        enc_path = os.path.join(PDF_CORPUS, enc[0])
+        garbage = self.file(b"%PDF-1.7\nnothing here\n", "garbage.pdf")
+        for args, kind in (((enc_path, None), self.pdfbold.Encrypted),
+                           ((enc_path, "not " + enc[2]), self.pdfbold.DecryptFailed),
+                           ((garbage, None), self.pdfbold.PdfError),
+                           ((os.path.join(self.tmp, "missing.pdf"), None), FileNotFoundError)):
+            errors = []
+            for fn in (self.pdfbold.make, self.pdfbold.make_isolated):
+                with self.assertRaises(kind) as cm:
+                    fn(args[0], 0.035, os.path.join(self.tmp, "x.pdf"), password=args[1])
+                errors.append((type(cm.exception), str(cm.exception)))
+            self.assertEqual(errors[0], errors[1])
+            self.assertNotIsInstance(cm.exception, self.pdfbold.Limit)
+        with self.assertRaises(self.pdfbold.DecryptFailed) as cm:
+            self.pdfbold.make_isolated(enc_path, 0.035, os.path.join(self.tmp, "x.pdf"), "wrong")
+        self.assertIs(cm.exception.result, self.pdfbold.WRONG_PASSWORD)
+        # the right password: decrypted and made bold, as make() does
+        s1 = self.pdfbold.make(enc_path, 0.035, a, password=enc[2])
+        s2 = self.pdfbold.make_isolated(enc_path, 0.035, b, password=enc[2])
+        self.assertEqual(repr(s1), repr(s2))
+
+    def test_make_isolated_time_limit(self):
+        src = self.file(self.self_drawing_form())
+        out = os.path.join(self.tmp, "out.pdf")
+        t = time.monotonic()
+        with self.assertRaises(self.pdfbold.Limit) as cm:
+            self.pdfbold.make_isolated(src, 0.035, out, timeout=0.5)
+        self.assertLess(time.monotonic() - t, 3)
+        self.assertIsInstance(cm.exception, self.pdfbold.PdfError)
+        self.assertEqual(str(cm.exception), "the PDF takes too long to process")
+        self.assertEqual(os.listdir(self.tmp), ["in.pdf"])
+
+    def test_make_isolated_memory_limit(self):
+        # each tiny text object gets the 1 KB colour as its stroke: gigabytes, unlimited
+        content = b"0.5 " * 250 + b"g BT /F1 12 Tf ET\n" + b"BT (a) Tj ET\n" * 2000000
+        src = self.file(self.page(content))
+        out = os.path.join(self.tmp, "out.pdf")
+        t = time.monotonic()
+        with self.assertRaises(self.pdfbold.Limit) as cm:
+            self.pdfbold.make_isolated(src, 0.035, out, mem_limit=512 << 20)
+        self.assertLess(time.monotonic() - t, 30)
+        self.assertEqual(str(cm.exception), "the PDF needs too much memory")
+        self.assertFalse(os.path.exists(out))
+
+    def test_make_isolated_cancel(self):
+        src = self.file(self.self_drawing_form())
+        out = os.path.join(self.tmp, "out.pdf")
+        t = time.monotonic()
+        with self.assertRaises(self.pdfbold.Cancelled):
+            self.pdfbold.make_isolated(src, 0.035, out, stop=lambda: time.monotonic() - t > 0.3)
+        self.assertLess(time.monotonic() - t, 2)
+        self.assertEqual(os.listdir(self.tmp), ["in.pdf"])
+
+    def test_a_bold_copy_being_made_blocks_nothing_and_stops_on_close(self):
+        _, _, printdoc, _ = _print_modules()
+        bold = printdoc.Styles(pdf_bold=2)
+        for end in ("close", "cancel"):
+            doc = printdoc.PdfDocument("slow", self.file(self.self_drawing_form(1.0)), "", 1)
+            result = []
+            worker = threading.Thread(target=lambda: result.append(doc._bold(2)))
+            worker.start()
+            try:
+                time.sleep(0.5)
+                self.assertTrue(worker.is_alive())
+                t = time.monotonic()
+                self.assertEqual((doc.remarks(None, bold), doc.no_text_to_bold(bold)), ("", False))
+                self.assertLess(time.monotonic() - t, 0.2)  # not waiting for the copy
+                work = doc.work_dir()
+                getattr(doc, end)()
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(result, [None])  # the original prints
+                self.assertLess(time.monotonic() - t, 3)
+                self.assertEqual(doc.remarks(None, bold), "")  # stopped, not failed
+                self.assertEqual(os.path.exists(work), end == "cancel")
+                self.assertIsNone(doc._bold(2))  # none made any more
+            finally:
+                doc.close()
+                worker.join(10)
+
+
 def _gui_app():
     sys.path.insert(0, os.path.join(ROOT, "gui"))
     try:
@@ -3897,6 +5068,2202 @@ class CupsChain(unittest.TestCase):
                              base.count(0, 0, base.w, base.h), (ox, oy))
             self.assertEqual([dots.row_bits(y + oy) for y in range(h)],
                              [r >> ox for r in rows], (ox, oy))
+
+
+
+# ---------------------------------------------------------------------------
+# Print tab engine: gui/ricoh_monitor/printlayout.py, printdoc.py, printjob.py
+# and the encoder's preview mode (ddst-encode -G).
+
+def _printlayout():
+    sys.path.insert(0, os.path.join(ROOT, "gui"))
+    try:
+        from ricoh_monitor import printlayout  # no Qt needed
+        return printlayout
+    finally:
+        sys.path.pop(0)
+
+
+def _print_modules():
+    """(QApplication, printlayout, printdoc, printjob) with offscreen Qt."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    sys.path.insert(0, os.path.join(ROOT, "gui"))
+    try:
+        from PySide6.QtWidgets import QApplication
+        from ricoh_monitor import printdoc, printjob, printlayout
+    except ImportError as e:
+        raise unittest.SkipTest("PySide6 not available: %s" % e)
+    finally:
+        sys.path.pop(0)
+    return (QApplication.instance() or QApplication([]), printlayout,
+            printdoc, printjob)
+
+
+def _print_make_pdf(path, pages, size_mm=(105, 148), landscape=False, grey_text=False,
+                    centre=False):
+    """A PDF made with QPdfWriter: page i (from 1) has a frame, a red mark
+    near its top-left corner and i black bars 5 mm high, so its dots grow
+    with its number; `grey_text`: lines of faded text instead of the bars;
+    `centre`: a black square over a red bar at the page's centre."""
+    from PySide6.QtCore import QMarginsF, QRectF, QSizeF, Qt
+    from PySide6.QtGui import (QColor, QFont, QPageLayout, QPageSize,
+                               QPainter, QPdfWriter, QPen)
+    w = QPdfWriter(path)
+    w.setResolution(72)
+    w.setPageSize(QPageSize(QSizeF(*size_mm), QPageSize.Millimeter))
+    w.setPageOrientation(QPageLayout.Landscape if landscape else QPageLayout.Portrait)
+    w.setPageMargins(QMarginsF(0, 0, 0, 0))
+    p = QPainter(w)
+    mm = 72 / 25.4
+    for i in range(1, pages + 1):
+        if i > 1:
+            w.newPage()
+        r = w.pageLayout().fullRectPoints()
+        fw, fh = r.width() - 20 * mm, r.height() - 20 * mm  # a frame 1 pt wide
+        for x, y, w_, h_ in ((0, 0, fw, 1), (0, fh - 1, fw, 1), (0, 0, 1, fh), (fw - 1, 0, 1, fh)):
+            p.fillRect(QRectF(10 * mm + x, 10 * mm + y, w_, h_), Qt.black)
+        p.fillRect(QRectF(12 * mm, 12 * mm, 8 * mm, 8 * mm), QColor(255, 0, 0))  # top-left mark
+        if grey_text:
+            p.setPen(QColor(170, 170, 170))
+            p.setFont(QFont("sans-serif", 9))
+            for k in range(12):
+                p.drawText(QRectF(14 * mm, (24 + 6 * k) * mm, 70 * mm, 6 * mm),
+                           "The quick brown fox jumps over the lazy dog")
+        else:
+            for k in range(i):
+                p.fillRect(QRectF(20 * mm, (25 + 8 * k) * mm, 60 * mm, 5 * mm), Qt.black)
+        if centre:
+            cx, cy = r.width() / 2, r.height() / 2
+            p.fillRect(QRectF(cx - 15 * mm, cy - 15 * mm, 30 * mm, 20 * mm), Qt.black)
+            p.fillRect(QRectF(cx - 15 * mm, cy + 5 * mm, 30 * mm, 10 * mm), QColor(255, 0, 0))
+    p.end()
+
+
+def _print_bold_pdf(path, width):
+    """A hand-written PDF: text filled and stroked `width` pt wide (mode 2),
+    as the Bold text option makes it."""
+    lines = [b"BT /F1 12 Tf 2 Tr %.3f w 1 j 30 %d Td (The quick brown fox jumps) Tj ET"
+             % (width, 380 - 14 * i) for i in range(20)]
+    content = b"\n".join(lines)
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 297.64 419.53] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objs) + 1, xref)
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+def _print_exif(orientation=None, xres=None, unit=2, big_endian=False):
+    """A JPEG APP1 EXIF segment with Orientation and XResolution."""
+    e = ">" if big_endian else "<"
+    entries = []
+    if orientation is not None:
+        entries.append((0x0112, 3, 1, struct.pack(e + "HH", orientation, 0)))
+    count = len(entries) + (2 if xres is not None else 0)
+    data_at = 8 + 2 + 12 * count + 4
+    extra = b""
+    if xres is not None:
+        entries.append((0x011A, 5, 1, struct.pack(e + "I", data_at)))
+        entries.append((0x0128, 3, 1, struct.pack(e + "HH", unit, 0)))
+        extra = struct.pack(e + "II", int(xres * 100), 100)
+    entries.sort()
+    tiff = (b"MM\0*" if big_endian else b"II*\0") + struct.pack(e + "IH", 8, count)
+    tiff += b"".join(struct.pack(e + "HHI", t, k, c) + v for t, k, c, v in entries)
+    body = b"Exif\0\0" + tiff + struct.pack(e + "I", 0) + extra
+    return b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
+
+
+def _print_jpeg(img, exif=b"", jfif=True):
+    """`img` as JPEG bytes; without its JFIF header (where Qt writes 96 dpi)
+    unless `jfif`, with `exif` after the SOI marker."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "JPG", 95)
+    data = bytes(ba)
+    if not jfif and data[2:4] == b"\xff\xe0":
+        data = data[:2] + data[4 + struct.unpack(">H", data[4:6])[0]:]
+    return data[:2] + exif + data[2:]
+
+
+def _print_two_colours(w, h, dpi=None):
+    """Left half red, right half blue."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QColor, QImage, QPainter
+    img = QImage(w, h, QImage.Format_RGB32)
+    img.fill(QColor(255, 0, 0))
+    p = QPainter(img)
+    p.fillRect(QRect(w // 2, 0, w - w // 2, h), QColor(0, 0, 255))
+    p.end()
+    if dpi:
+        img.setDotsPerMeterX(round(dpi / 0.0254))
+        img.setDotsPerMeterY(round(dpi / 0.0254))
+    return img
+
+
+class _PrintFakeSubmit:
+    """Takes jobs instead of CUPS."""
+
+    def __init__(self, on_submit=None):
+        self.jobs = []       # (queue, stream, title)
+        self.cancelled = []
+        self.on_submit = on_submit
+
+    def submit(self, queue, path, title):
+        with open(path, "rb") as f:
+            self.jobs.append((queue, f.read(), title))
+        if self.on_submit:
+            self.on_submit()
+        return 100 + len(self.jobs)
+
+    def cancel(self, job_id):
+        self.cancelled.append(job_id)
+
+
+def _print_stream_dots(stream):
+    """(job fields, pages, [_Dots]) of a decoded stream."""
+    with tempfile.TemporaryDirectory() as tmp:
+        job, pages, _ = decode(stream, pbm_dir=tmp)
+        dots = []
+        for i in range(len(pages)):
+            with open(os.path.join(tmp, "page-%03d.pbm" % (i + 1)), "rb") as f:
+                dots.append(_Dots(f.read()))
+    return job, pages, dots
+
+
+class PrintLayout(unittest.TestCase):
+    """Page ranges, placement and sheet sizes (printlayout.py, no Qt)."""
+
+    L = _printlayout()
+
+    def test_page_ranges(self):
+        parse = self.L.parse_page_ranges
+        self.assertEqual(parse("", 4), [0, 1, 2, 3])
+        self.assertEqual(parse("  All ", 3), [0, 1, 2])
+        self.assertEqual(parse("1-3, 5", 6), [0, 1, 2, 4])
+        self.assertEqual(parse("8-", 9), [7, 8])
+        self.assertEqual(parse("-2", 9), [0, 1])
+        self.assertEqual(parse("-", 3), [0, 1, 2])
+        self.assertEqual(parse("2 – 4;1 1", 5), [0, 1, 2, 3])
+        self.assertEqual(parse("3,2,3", 3), [1, 2])
+        self.assertEqual(parse(",4", 4), [3])
+        errors = {"x": "“x” is not a page or a range such as 2-5.",
+                  "1-2-3": "“1-2-3” is not a page or a range such as 2-5.",
+                  "0": "Pages are numbered from 1.",
+                  "2-0": "Pages are numbered from 1.",
+                  "4": "This document has 3 pages.",
+                  "2-99999999999999999999": "This document has 3 pages.",
+                  "3-1": "“3-1”: put the lower page number first.",
+                  ",": "No pages chosen."}
+        for text, msg in errors.items():
+            with self.assertRaises(self.L.PageRangeError, msg=text) as e:
+                parse(text, 3)
+            self.assertEqual(str(e.exception), msg)
+        with self.assertRaises(self.L.PageRangeError) as e:
+            parse("2", 1)
+        self.assertEqual(str(e.exception), "This document has 1 page.")
+
+    def test_polish(self):
+        # A page count after "ma" takes the accusative ("1 stronę"); Bold
+        # text's and Scanned text's "Off" is Android's "Wyłączone", the
+        # printer's own settings' "Wył."
+        msgfmt = shutil.which("msgfmt")
+        if not msgfmt:
+            self.skipTest("msgfmt not installed")
+        import gettext
+        with tempfile.TemporaryDirectory() as tmp:
+            mo = os.path.join(tmp, "pl.mo")
+            subprocess.run([msgfmt, "--check", "-o", mo,
+                            os.path.join(ROOT, "gui", "po", "pl.po")], check=True)
+            with open(mo, "rb") as f:
+                pl = gettext.GNUTranslations(f)
+        self.assertEqual([pl.ngettext("This document has %d page.",
+                                      "This document has %d pages.", n) % n
+                          for n in (1, 3, 5, 22)],
+                         ["Ten dokument ma 1 stronę.", "Ten dokument ma 3 strony.",
+                          "Ten dokument ma 5 stron.", "Ten dokument ma 22 strony."])
+        self.assertEqual(pl.pgettext("print option", "Off"), "Wyłączone")
+        self.assertEqual(pl.gettext("Off"), "Wył.")
+
+    def test_describe_and_order(self):
+        self.assertEqual(self.L.describe_pages([0, 1, 2, 4, 6, 7]), "1–3, 5, 7–8")
+        self.assertEqual(self.L.describe_pages([3]), "4")
+        self.assertEqual(self.L.page_order([0, 2, 3], True), [3, 2, 0])
+        self.assertEqual(self.L.page_order([0, 2, 3], False), [0, 2, 3])
+
+    def test_placement(self):
+        L = self.L
+        A4, A6 = L.Paper.A4, L.Paper.A6
+        hm = L.HARDWARE_MARGIN_PT
+        self.assertAlmostEqual(hm, 4.62 * 72 / 25.4)
+
+        def box(pl, w, h):
+            return pl.matrix.map_rect(L.Rect(0, 0, w, h))
+        # Auto, the sheet's size: edge to edge, nothing clipped
+        pl = L.Placement.of(595.0, 842.0, A4, L.Scale.AUTO)
+        self.assertEqual(pl.clip, L.Rect(0, 0, A4.width_pt, A4.height_pt))
+        for a, b in zip(box(pl, 595.0, 842.0), pl.clip):
+            self.assertAlmostEqual(a, b, places=6)
+        # Fit: Letter on A4, centred inside the hardware margin
+        pl = L.Placement.of(612, 792, A4, L.Scale.FIT)
+        b = box(pl, 612, 792)
+        self.assertEqual(pl.clip, L.Rect(hm, hm, A4.width_pt - hm, A4.height_pt - hm))
+        self.assertAlmostEqual(b.left, hm)
+        self.assertAlmostEqual(b.right, A4.width_pt - hm)
+        self.assertAlmostEqual(b.center_y, A4.height_pt / 2)
+        self.assertFalse(pl.rotated)
+        # a landscape page turns: its top-left corner lands bottom-left
+        pl = L.Placement.of(842, 595, A4, L.Scale.AUTO)
+        self.assertTrue(pl.rotated)
+        x, y = pl.matrix.map(0, 0)
+        self.assertAlmostEqual(x, 0, places=4)
+        self.assertAlmostEqual(y, A4.height_pt, places=4)
+        x, y = pl.matrix.map(842, 0)  # top-right corner: top-left of the sheet
+        self.assertAlmostEqual(x, 0, places=4)
+        self.assertAlmostEqual(y, 0, places=4)
+        self.assertFalse(L.Placement.of(842, 595, A4, L.Scale.FIT, L.Orientation.PORTRAIT).rotated)
+        self.assertTrue(L.Placement.of(100, 200, A4, L.Scale.FIT, L.Orientation.LANDSCAPE).rotated)
+        # Actual: its own size, centred; the margin counts but never below the hardware's
+        pl = L.Placement.of(100, 50, A6, L.Scale.ACTUAL, L.Orientation.PORTRAIT, margin=1)
+        b = box(pl, 100, 50)
+        self.assertAlmostEqual(b.width, 100)
+        self.assertAlmostEqual(b.center_x, A6.width_pt / 2)
+        self.assertAlmostEqual(pl.clip.left, hm)
+        # Fill covers the area inside the margin
+        m = 20 * L.MM_PT
+        pl = L.Placement.of(100, 100, A6, L.Scale.FILL, margin=m)
+        b = box(pl, 100, 100)
+        self.assertAlmostEqual(b.height, A6.height_pt - 2 * m)
+        self.assertGreater(b.width, pl.clip.width)
+        # fits(): an item at its own size inside the margin
+        self.assertTrue(L.fits(200, 300, A6, hm, L.Orientation.AUTO))
+        self.assertFalse(L.fits(300, 500, A6, hm, L.Orientation.AUTO))
+        self.assertTrue(L.fits(380, 250, A6, hm, L.Orientation.AUTO))  # turned
+        self.assertFalse(L.fits(380, 250, A6, hm, L.Orientation.PORTRAIT))
+
+    def test_sheet_pixels_match_the_encoder(self):
+        L = self.L
+        self.assertEqual(L.sheet_pixels(L.Paper.A4, 600), (4961, 7016))
+        self.assertEqual(L.sheet_pixels(L.Paper.A4, 1200), (9922, 7016))
+        page = b"P5\n1 1\n255\n\xff"
+        for paper in L.Paper:
+            for xdpi in (600, 1200):
+                r = subprocess.run([ENCODER, "-r", str(xdpi), "-s", "%.4fx%.4f" % (
+                    paper.width_pt, paper.height_pt)], input=page, capture_output=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                m = re.search(rb"page 1: (\d+)x(\d+) (\S+)", r.stderr)
+                self.assertEqual(L.sheet_pixels(paper, xdpi),
+                                 (int(m.group(1)), int(m.group(2))), (paper, xdpi))
+                self.assertEqual(L.sheet_geometry(paper.width_pt, paper.height_pt,
+                                                  xdpi).paper, m.group(3).decode())
+        with self.assertRaises(ValueError):
+            L.sheet_geometry(842, 595, 1200)  # landscape sheets: 600 dpi only
+
+
+class PrintDocuments(unittest.TestCase):
+    """What a file is, text pages, photo dpi, PDFs (printdoc.py, offscreen Qt)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.qapp, cls.L, cls.D, cls.J = _print_modules()
+        cls.tmp = tempfile.TemporaryDirectory()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def path(self, name, data=None):
+        p = os.path.join(self.tmp.name, name)
+        if data is not None:
+            with open(p, "wb" if isinstance(data, bytes) else "w") as f:
+                f.write(data)
+        return p
+
+    def error(self, paths):
+        with self.assertRaises(self.D.DocumentError) as e:
+            self.D.load(paths)
+        return str(e.exception)
+
+    def test_text_decoding(self):
+        D = self.D
+        t = D.read_text(self.path("u.txt", "Zażółć\tx\r\nb\rc\x0cd\x07e\x1b\n".encode()))
+        self.assertEqual((t.text, t.charset), ("Zażółć  x\nb\nc\x0cd" + "e\n", "UTF-8"))
+        t = D.read_text(self.path("bom.txt", b"\xef\xbb\xbfab\tc"))
+        self.assertEqual((t.text, t.charset), ("ab      c", "UTF-8"))
+        t = D.read_text(self.path("le.txt", b"\xff\xfe" + "Łódź\n".encode("utf-16-le")))
+        self.assertEqual((t.text, t.charset), ("Łódź\n", "UTF-16LE"))
+        t = D.read_text(self.path("be.txt", b"\xfe\xff" + "x\ty".encode("utf-16-be")))
+        self.assertEqual((t.text, t.charset), ("x       y", "UTF-16BE"))
+        t = D.read_text(self.path("cp.txt", "café – ok".encode("cp1252")))
+        self.assertEqual((t.text, t.charset), ("café – ok", "Windows-1252"))
+        self.assertEqual(D.normalize_text("﻿1\t|\n1234567\t|\r\n\t\f\tx"),
+                         "1       |\n1234567 |\n        \f        x")
+        self.assertIsNone(D.read_text(self.path("nul.bin", b"abc\0def")))
+        self.assertIsNone(D.read_text(self.path("ctl.bin", bytes(range(1, 9)) * 20)))
+        doc = D.load([self.path("cp.txt"), self.path("u.txt")])
+        self.assertEqual(doc.kind, "text")
+        self.assertEqual(doc.note, "Only the first file is printed.\n"
+                                   "Read as Windows-1252 text (it is not UTF-8).")
+        big = self.path("big.txt", b"a" * ((5 << 20) + 1))
+        self.assertEqual(self.error([big]), "Text files over 5 MB are not printed.")
+        self.assertEqual(self.error([self.path("empty.txt", " \n\t\n")]), "The file is empty.")
+        self.assertEqual(self.error([self.path("nul.bin")]),
+                         "This is not a PDF, a photo or a text file.")
+        self.assertEqual(self.error([self.path("p.html", "<p>x</p>")]),
+                         "Web pages print from the browser's own Print menu.")
+        self.assertIn("missing.txt", self.error([self.path("missing.txt")]))
+        self.assertEqual(D.from_text("a\r\nb", "Note").text, "a\nb")
+        with self.assertRaises(D.DocumentError):
+            D.from_text(" \r\n", "Note")
+
+    def test_text_pages(self):
+        D, L = self.D, self.L
+        A6 = L.Paper.A6
+        st = D.TextStyle()
+
+        def pages(text, style=st, paper=A6):
+            return D.TextPages(text, "t.txt", paper, style).page_count
+        self.assertEqual(pages("a\fb\fc"), 3)
+        self.assertEqual(pages("a\fb\f"), 2)    # a final page break
+        self.assertEqual(pages("a\fb\f\n"), 2)
+        self.assertEqual(pages("\f"), 1)
+        self.assertEqual(pages(""), 1)
+        lines = "\n".join("line %d" % i for i in range(200))
+        n10 = pages(lines)
+        self.assertGreater(n10, 3)
+        self.assertLess(pages(lines, D.TextStyle(size_pt=8)), n10)
+        self.assertGreater(pages(lines, D.TextStyle(size_pt=16)), n10)
+        self.assertLess(pages(lines, D.TextStyle(header=False)), n10 + 1)
+        self.assertLess(pages(lines, paper=L.Paper.A4), n10)
+        one_line = pages("x")
+        self.assertGreater(pages("x" * 5000), one_line)          # wraps anywhere
+        self.assertGreater(pages(("word " * 2000).strip()), one_line)
+        with self.assertRaises(D.DocumentError) as e:
+            D.TextPages("x", "t", A6, D.TextStyle(margin_pt=130))
+        self.assertEqual(str(e.exception), "The margins leave no room for text on A6 paper.")
+        # the header: file name, "Page N of M" and a rule above the text
+        doc = D.from_text(lines, "notes.txt")
+        sheet = {}
+        for header in (True, False):
+            styles = D.Styles(text=D.TextStyle(header=header))
+            with doc.open(A6, styles) as src:
+                img = D.render_sheet(src, 1, A6, 620, 874)
+            sheet[header] = img
+        mm = 620 / 105
+
+        def ink(img, y0_mm, y1_mm):
+            return sum(img.pixelColor(x, y).lightness() < 128
+                       for y in range(int(y0_mm * mm), int(y1_mm * mm))
+                       for x in range(0, 620, 2))
+        # 15 mm margin; the header (8 pt) and its rule end at 18.7 mm, the
+        # text starts 4 mm below
+        self.assertGreater(ink(sheet[True], 15, 18), 20)
+        self.assertEqual(ink(sheet[True], 19.2, 22.2), 0)
+        self.assertGreater(ink(sheet[False], 19.2, 22.2), 20)
+        # A line of 700 000 letters wraps onto pages full of lines (its
+        # advance, 33.6 M layout units, wraps round in Qt's fixed point:
+        # it was taken for one short line, the rest of it dropped).
+        long_doc = D.from_text("a" * 700000, "long.txt")
+        self.assertGreater(long_doc.page_count(A6, D.Styles()), 800)
+        with long_doc.open(A6, D.Styles()) as src:
+            layouts = []
+            real = src.pages._layout
+            with mock.patch.object(src.pages, "_layout",
+                                   lambda para: layouts.append(len(para)) or real(para)):
+                bands = list(D.sheet_bands(src, 5, A6, 620, 874, rows=40))
+        self.assertEqual(layouts, [700000])  # laid out once for its 22 bands
+        sheet6 = b"".join(bands)
+        inked = [min(sheet6[y * 1860 + 450:(y + 1) * 1860 - 450]) < 128 for y in range(874)]
+        lines = sum(1 for y in range(1, 874) if inked[y] and not inked[y - 1])
+        self.assertGreater(lines, 20)  # the header, then a page of lines
+
+    def test_image_dpi(self):
+        D = self.D
+        png = self.path("p.png")
+        _print_two_colours(30, 20, dpi=200).save(png)
+        self.assertAlmostEqual(D.image_dpi(png), 200, delta=0.01)
+        jfif = self.path("j.jpg", _print_jpeg(_print_two_colours(30, 20, dpi=300)))
+        self.assertEqual(D.image_dpi(jfif), 300)
+        exif = self.path("e.jpg", _print_jpeg(_print_two_colours(30, 20), _print_exif(1, 150), jfif=False))
+        self.assertEqual(D.image_dpi(exif), 150)
+        cm = self.path("c.jpg", _print_jpeg(_print_two_colours(30, 20), _print_exif(1, 100, unit=3,
+                                                                  big_endian=True), jfif=False))
+        self.assertAlmostEqual(D.image_dpi(cm), 254)
+        none = self.path("n.jpg", _print_jpeg(_print_two_colours(30, 20), jfif=False))
+        self.assertEqual(D.image_dpi(none), 0)
+        low = self.path("l.jpg", _print_jpeg(_print_two_colours(30, 20), _print_exif(1, 10), jfif=False))
+        self.assertEqual(D.image_dpi(low), 0)  # implausible
+        self.assertEqual(D.image_dpi(self.path("t.txt", "text")), 0)
+
+    def test_photos(self):
+        D, L = self.D, self.L
+        turned = self.path("turned.jpg", _print_jpeg(_print_two_colours(300, 200), _print_exif(6, 72), jfif=False))
+        flat = self.path("flat.jpg", _print_jpeg(_print_two_colours(200, 100), jfif=False))  # no dpi
+        doc = D.load([turned])
+        self.assertEqual((doc.kind, doc.name, doc.note), ("photos", "turned.jpg", ""))
+        p = doc.photos[0]
+        self.assertEqual((p.width, p.height, p.dpi), (200, 300, 72))  # EXIF 6: turned
+        pdf = self.path("doc.pdf")
+        _print_make_pdf(pdf, 1)
+        doc = D.load([turned, self.path("t.txt", "text"), pdf, flat])
+        self.assertEqual((doc.name, doc.note), ("2 photos", "2 items are not photos and will be skipped."))
+        binary = self.path("data.bin", bytes(range(256)) * 4)
+        self.assertEqual(self.error([binary, pdf]), "None of these is a photo.")
+        self.assertEqual(self.error([binary]), "This is not a PDF, a photo or a text file.")
+        # the photo is drawn the right way up: red on top
+        with D.load([turned]).open(L.Paper.A6, D.Styles()) as src:
+            img = D.render_preview(src, 0, L.Paper.A6, 100)
+        self.assertGreater(img.pixelColor(50, 40).red(), 200)
+        self.assertGreater(img.pixelColor(50, 100).blue(), 200)
+        # Actual size: the dpi notes
+        actual = D.Styles(photo=D.PhotoStyle(size=L.Scale.ACTUAL))
+        self.assertEqual(D.load([flat]).remarks(L.Paper.A6, actual),
+                         "The file does not say its resolution, so the photo is fitted to the page.")
+        big = self.path("big.png")
+        _print_two_colours(1200, 1800, dpi=100).save(big)
+        self.assertEqual(D.load([big]).remarks(L.Paper.A6, actual),
+                         "At 100 dpi the photo is 305 × 457 mm, larger than the printable "
+                         "area: its edges are cut.")
+        self.assertEqual(D.load([big]).remarks(L.Paper.A6, D.Styles()), "")
+        self.assertEqual(D.load([big, flat, turned]).remarks(L.Paper.A6, actual),
+                         "1 of the photos does not say its resolution and is fitted to the page.\n"
+                         "1 of the photos is larger than the printable area at its own "
+                         "resolution: the edges are cut.")
+        # decoded smaller (the preview; big photos): still turned by its EXIF
+        src = D.ImagesSource(D.load([turned]).photos, D.PhotoStyle(), max_side=60)
+        img = src._load(0)
+        self.assertEqual((img.width(), img.height(), src._scale_down), (50, 75, 4.0))
+        self.assertGreater(img.pixelColor(25, 10).red(), 200)   # red on top
+        self.assertGreater(img.pixelColor(25, 65).blue(), 200)
+        # the bands for the encoder are RGB (not Qt's BGR words)
+        upright = self.path("upright.png")
+        _print_two_colours(60, 100).save(upright)
+        with D.load([upright]).open(L.Paper.A6, D.Styles()) as src:
+            band = list(D.sheet_bands(src, 0, L.Paper.A6, 124, 175, rows=60))[1]
+        row = band[30 * 124 * 3:31 * 124 * 3]
+        self.assertEqual((tuple(row[36 * 3:37 * 3]), tuple(row[88 * 3:89 * 3])),
+                         ((255, 0, 0), (0, 0, 255)))
+
+    def test_file_names(self):
+        # A file name need not be UTF-8: Qt cannot open such a name (the
+        # file is opened here), CUPS cannot take it as a title (its stray
+        # bytes are shown as U+FFFD). A folder is said to be one.
+        D, J, L = self.D, self.J, self.L
+        folder = os.fsencode(self.path("names"))
+        os.makedirs(folder, exist_ok=True)
+        try:
+            open(os.path.join(folder, b"r\xe9sum\xe9.txt"), "wb").close()
+        except OSError:
+            self.skipTest("the file system takes only UTF-8 names")
+        made = {"txt": "hello\n".encode()}
+        png = self.path("names.png")
+        _print_two_colours(30, 20).save(png)
+        with open(png, "rb") as f:
+            made["png"] = f.read()
+        if D.HAVE_PDF:
+            pdf = self.path("names.pdf")
+            _print_make_pdf(pdf, 2)
+            with open(pdf, "rb") as f:
+                made["pdf"] = f.read()
+        kinds = {"txt": "text", "png": "photos", "pdf": "pdf"}
+        for ext, data in made.items():
+            raw = os.path.join(folder, b"r\xe9sum\xe9." + ext.encode())
+            with open(raw, "wb") as f:
+                f.write(data)
+            doc = D.load([os.fsdecode(raw)])
+            self.assertEqual((doc.kind, doc.name), (kinds[ext], "r\ufffdsum\ufffd." + ext))
+            with doc.open(L.Paper.A6, D.Styles()) as src:
+                img = D.render_preview(src, 0, L.Paper.A6, 240)
+            self.assertLess(min(img.pixelColor(x, y).lightness() for x in range(240)
+                                for y in range(0, 120)), 200, ext)  # drawn
+            if ext == "pdf":
+                self.assertEqual(doc.pages, 2)
+        job = J.PrintJob(D.from_text("x", "t"), D.Styles(), J.PrintOptions(), "Q",
+                         title="r\udce9sum\udce9.txt")
+        self.assertEqual(job.title, "r?sum?.txt")
+        self.assertEqual(self.error([os.fsdecode(folder)]), "“names” is a folder, not a file.")
+
+    def test_pdfs_and_passwords(self):
+        D, L = self.D, self.L
+        if not D.HAVE_PDF:
+            self.skipTest("QtPdf not installed")
+        pdf = self.path("three.pdf")
+        _print_make_pdf(pdf, 3)
+        doc = D.load([pdf, self.path("t.txt", "x")])
+        self.assertEqual((doc.kind, doc.name, doc.pages, doc.note),
+                         ("pdf", "three.pdf", 3, "Only the first file is printed."))
+        with open(pdf, "rb") as f:
+            noext = self.path("scan0001", f.read())
+        self.assertEqual(D.load([noext]).kind, "pdf")  # told by its content
+        self.assertEqual(self.error([self.path("bad.pdf", b"%PDF-1.4 rubbish")]),
+                         "The file is not a PDF, or it is damaged.")
+        corpus = os.path.join(ROOT, "android", "app", "src", "test", "resources", "pdf")
+        locked = os.path.join(corpus, "q_r4_aes128_meta.pdf")
+        with self.assertRaises(D.PasswordNeeded) as e:
+            D.load([locked])
+        lk = e.exception.locked
+        self.assertEqual(lk.name, "q_r4_aes128_meta.pdf")
+        self.assertEqual(str(e.exception), "“q_r4_aes128_meta.pdf” is protected by a password.")
+        for wrong in ("", "user-r"):
+            with self.assertRaises(D.WrongPassword) as e:
+                D.unlock(lk, wrong)
+            self.assertEqual(str(e.exception), "Wrong password.")
+        doc = D.unlock(lk, "user-r4")
+        self.assertEqual((doc.pages, doc.password), (3, "user-r4"))
+        with doc.open(L.Paper.A4, D.Styles()) as src:
+            img = D.render_preview(src, 0, L.Paper.A4, 120)
+        self.assertLess(min(img.pixelColor(x, y).lightness() for x in range(0, 120, 3)
+                            for y in range(0, 170, 3)), 128)  # it has content
+        self.assertEqual(D.load([os.path.join(corpus, "q_r6_owner_only.pdf")]).pages, 3)
+        # pypdf stores R6 passwords SASLprep'd (NFKC): "ﬁle pass" -> "file pass"
+        sasl = os.path.join(corpus, "p_r6_saslprep.pdf")
+        with self.assertRaises(D.PasswordNeeded) as e:
+            D.load([sasl])
+        self.assertGreater(D.unlock(e.exception.locked, "ﬁle pass").pages, 0)
+
+    def test_pdf_placement_on_the_sheet(self):
+        D, L = self.D, self.L
+        if not D.HAVE_PDF:
+            self.skipTest("QtPdf not installed")
+        A6 = L.Paper.A6
+        portrait = self.path("portrait.pdf")
+        _print_make_pdf(portrait, 1)
+        land = self.path("land.pdf")
+        _print_make_pdf(land, 1, landscape=True)
+        w, h = 620, 874  # A6 at 150 dpi
+        mm = w / 105.0
+
+        def red(img, x_mm, y_mm):
+            c = img.pixelColor(int(x_mm * mm), int(y_mm * mm))
+            return c.red() > 200 and c.green() < 80
+
+        def dark(img, x_mm, y_mm):
+            return img.pixelColor(int(x_mm * mm), int(y_mm * mm)).lightness() < 100
+        with D.load([portrait]).open(A6, D.Styles()) as src:
+            img = D.render_sheet(src, 0, A6, w, h)
+        self.assertTrue(red(img, 16, 16))                  # edge to edge: Auto, same size
+        self.assertTrue(dark(img, 50, 27.5))               # the first bar
+        # Fit: scaled into the margins, still the top-left mark near the corner
+        with D.load([portrait]).open(A6, D.Styles(pdf_scale=L.Scale.FIT)) as src:
+            img = D.render_sheet(src, 0, A6, w, h)
+        self.assertTrue(red(img, 19, 21))   # scale 0.912, 6.5 mm from the top
+        self.assertFalse(red(img, 16, 16))
+        self.assertFalse(dark(img, 2, 2))
+        # a landscape page is turned: its top-left mark lands at the bottom-left
+        with D.load([land]).open(A6, D.Styles()) as src:
+            img = D.render_sheet(src, 0, A6, w, h)
+            self.assertTrue(red(img, 16, 148 - 16))
+            self.assertFalse(red(img, 16, 16))
+            # 1200 x 600: the same page drawn twice as wide
+            wide = D.render_sheet(src, 0, A6, 2 * w, h)
+        self.assertTrue(red(wide.scaled(w, h), 16, 148 - 16))
+        with D.load([land]).open(A6, D.Styles(pdf_orientation=L.Orientation.PORTRAIT)) as src:
+            img = D.render_sheet(src, 0, A6, w, h)
+        self.assertFalse(red(img, 16, 148 - 16))
+        # Actual size of a big page: only its middle shows, within the
+        # margins; rendered only there (QtPdf's clip), as a whole render shows it
+        for landscape in (False, True):
+            big = self.path("big%d.pdf" % landscape)
+            _print_make_pdf(big, 1, size_mm=(420, 594), landscape=landscape, centre=True)
+            styles = D.Styles(pdf_scale=L.Scale.ACTUAL)
+            with D.load([big]).open(A6, styles) as src:
+                img = D.render_sheet(src, 0, A6, w, h)
+                with mock.patch.object(D, "_WHOLE_PAGE_LIMIT", 1e9):
+                    whole = D.render_sheet(src, 0, A6, w, h)
+            self.assertFalse(red(img, 16, 16))
+            self.assertFalse(dark(img, 2, 70))
+            self.assertTrue(dark(img, 52.5, 70))       # the square at the centre
+            if landscape:   # turned: the red bar to the right of the square
+                self.assertTrue(red(img, 62, 74))
+            else:           # the red bar below it
+                self.assertTrue(red(img, 52.5, 84))
+            differ = sum(img.pixel(x, y) != whole.pixel(x, y)
+                         for y in range(0, h, 2) for x in range(0, w, 2))
+            self.assertLess(differ, w * h / 4 * 0.01, landscape)
+
+    def test_bold_preview_is_supersampled(self):
+        # pdfium draws strokes thinner than a pixel 1 px wide: at preview
+        # size a 0.4 pt and a 0.66 pt outline look alike and far too bold.
+        D, L = self.D, self.L
+        if not D.HAVE_PDF:
+            self.skipTest("QtPdf not installed")
+        A6 = L.Paper.A6
+
+        def ink(width, ss):
+            path = self.path("bold-%s.pdf" % width)
+            _print_bold_pdf(path, width)
+            with D.load([path]).open(A6, D.Styles()) as src:
+                img = D.render_preview(src, 0, A6, 240, ss)
+            return sum(255 - img.pixelColor(x, y).lightness()
+                       for y in range(img.height()) for x in range(img.width()))
+        thin1, wide1 = ink(0.4, 1), ink(0.66, 1)
+        thin8, wide8 = ink(0.4, 8), ink(0.66, 8)
+        self.assertLess(abs(thin1 - wide1), 0.05 * wide1)   # both clamped to a pixel
+        self.assertGreater(wide8, thin8 * 1.1)              # told apart when supersampled
+        self.assertLess(thin8, thin1 * 0.8)
+
+
+class PrintEncoder(unittest.TestCase):
+    """ricoh-sp1xx-encode: install target and preview mode (-G, -P)."""
+
+    def test_install_and_uninstall(self):
+        with tempfile.TemporaryDirectory() as dest:
+            r = subprocess.run(["make", "-s", "-C", ROOT, "install", "DESTDIR=" + dest,
+                                "INSTALL_STRIP="], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            enc = os.path.join(dest, "usr", "bin", "ricoh-sp1xx-encode")
+            self.assertTrue(os.access(enc, os.X_OK))
+            g = subprocess.run([enc, "-G"], input=b"P5\n2 1\n255\n\x10\xf0",
+                               capture_output=True)
+            self.assertEqual(g.stdout, b"P5\n2 1\n255\n\x10\xf0")
+            r = subprocess.run(["make", "-s", "-C", ROOT, "uninstall", "DESTDIR=" + dest],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            self.assertFalse(os.path.exists(enc))
+
+    def test_preview_prints_like_scanned_text(self):
+        # The grey of -G, printed with Scanned text off, gives exactly the
+        # dots of the page printed with Scanned text: it is the grey the
+        # print pipeline halftones.
+        p = _Page(*A6, bg=232, grain=6)
+        p.text(150, 300, 2300, 900, 140)
+        p.text(150, 1700, 2300, 2100, 200, scale=4)
+        p.rect(300, 1200, 2000, 1500, 60)
+        for data in (p.ppm(), p.pgm()):
+            for level in SCAN_LEVELS:
+                grey = run_encoder(data, "-G", "-S", level)
+                self.assertTrue(grey.startswith(b"P5\n%d %d\n255\n" % A6))
+                self.assertEqual(_no_stamp(run_encoder(grey, "-s", A6_PT, "-S", "Off")),
+                                 _no_stamp(run_encoder(data, "-s", A6_PT, "-S", level)),
+                                 level)
+        # at 1200 x 600 dpi too
+        wide = _Page(2 * A6[0], A6[1], bg=230, grain=5)
+        wide.text(300, 300, 4600, 700, 150, scale=8)
+        data = wide.pgm()
+        grey = run_encoder(data, "-G", "-r", "1200", "-S", "Bold")
+        self.assertEqual(_no_stamp(run_encoder(grey, "-r", "1200", "-s", A6_PT)),
+                         _no_stamp(run_encoder(data, "-r", "1200", "-s", A6_PT, "-S", "Bold")))
+
+    def test_preview_grey_and_box_filter(self):
+        import random
+        rnd = random.Random(3)
+        w, h = 301, 203
+        rgb = bytes(rnd.randrange(256) for _ in range(w * h * 3))
+        data = b"P6\n%d %d\n255\n" % (w, h) + rgb
+        grey = bytes((74 * rgb[i] + 155 * rgb[i + 1] + 27 * rgb[i + 2]) >> 8
+                     for i in range(0, len(rgb), 3))
+        self.assertEqual(run_encoder(data, "-G"), b"P5\n%d %d\n255\n" % (w, h) + grey)
+        ow, oh = 37, 25
+        small = bytearray()
+        for oy in range(oh):
+            y0, y1 = oy * h // oh, (oy + 1) * h // oh
+            for ox in range(ow):
+                x0, x1 = ox * w // ow, (ox + 1) * w // ow
+                s = sum(grey[y * w + x] for y in range(y0, y1) for x in range(x0, x1))
+                n = (x1 - x0) * (y1 - y0)
+                small.append((s + n // 2) // n)
+        out = run_encoder(data + data, "-G", "-P", "%dx%d" % (ow, oh))
+        page = b"P5\n%d %d\n255\n" % (ow, oh) + bytes(small)
+        self.assertEqual(out, page + page)  # one per page
+        # a page smaller than the preview: pixels repeat
+        self.assertEqual(run_encoder(b"P5\n1 1\n255\n\x80", "-G", "-P", "2x2"),
+                         b"P5\n2 2\n255\n\x80\x80\x80\x80")
+        # 1-bit pages: black and white, never processed (as when printing)
+        bits = pbm(16, 2, lambda x, y: x < 4)
+        self.assertEqual(run_encoder(bits, "-G", "-S", "Bolder"),
+                         b"P5\n16 2\n255\n" + (b"\0" * 4 + b"\xff" * 12) * 2)
+        for bad in ([b"P6\n4 4\n255\nxx", "-G"], [b"", "-G"], [b"P5\n1 1\n255\n\0", "-G", "-P", "0x3"]):
+            r = subprocess.run([ENCODER, *bad[1:]], input=bad[0], capture_output=True)
+            self.assertNotEqual(r.returncode, 0, bad)
+
+    def test_rgb_pages_print_as_the_filters_rgb_rasters(self):
+        # The app sends RGB like Android's RGB24 strips; the encoder's P6
+        # path and the CUPS filter's RGB rasters share render_page.
+        if not os.access(FILTER, os.X_OK):
+            self.skipTest("no filter built")
+        w, h = A6
+        p = _Page(w, h, bg=240, grain=4)
+        p.text(150, 300, 2300, 900, 120)
+        p.rect(300, 1200, 2000, 1500, 90)
+        rgb = p.ppm().split(b"\n", 3)[3]
+        ppd = os.path.join(ROOT, "ppd", "out", "Ricoh-SP_112SU.ppd")
+        with tempfile.TemporaryDirectory() as tmp:
+            ras = os.path.join(tmp, "page.ras")
+            with open(ras, "wb") as f:
+                f.write(cups_raster(w, h, "RGB", rgb))
+            for opts, args in (("", []), ("RicohScanText=Bold RicohHalftone=Text",
+                                          ["-S", "Bold", "-h", "Text"])):
+                env = dict(os.environ, PPD=ppd)
+                env.pop("CONTENT_TYPE", None)
+                r = subprocess.run([FILTER, "1", "user", "title", "1", opts, ras],
+                                   capture_output=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                filt = decode(r.stdout)[1]
+                ours = decode(run_encoder(p.ppm(), "-s", A6_PT, *args))[1]
+                self.assertEqual([pg["chunks"] for pg in ours],
+                                 [pg["chunks"] for pg in filt], opts)
+
+
+class PrintJobs(unittest.TestCase):
+    """Documents printed through printjob.PrintJob with a fake CUPS: the
+    captured streams decode to the right pages, sizes and dots."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.qapp, cls.L, cls.D, cls.J = _print_modules()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.pdf = os.path.join(cls.tmp.name, "four.pdf")
+        cls.grey = os.path.join(cls.tmp.name, "grey.pdf")
+        if cls.D.HAVE_PDF:
+            _print_make_pdf(cls.pdf, 4)
+            _print_make_pdf(cls.grey, 1, grey_text=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": ENCODER})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+
+    def need_pdf(self):
+        if not self.D.HAVE_PDF:
+            self.skipTest("QtPdf not installed")
+
+    def print_doc(self, doc, styles=None, pages=None, submit=None, progress=None, **opts):
+        opts.setdefault("paper", self.L.Paper.A6)
+        fake = submit or _PrintFakeSubmit()
+        job = self.J.PrintJob(doc, styles or self.D.Styles(), self.J.PrintOptions(**opts),
+                              "Ricoh_SP_112SU", pages=pages, submitter=fake)
+        result = job.run(progress)
+        return job, result, fake
+
+    def stream(self, doc, **kw):
+        job, result, fake = self.print_doc(doc, **kw)
+        self.assertEqual(result.status, "queued", result.message)
+        self.assertEqual(len(fake.jobs), 1)
+        queue, data, title = fake.jobs[0]
+        self.assertEqual((queue, title), ("Ricoh_SP_112SU", doc.name))
+        return result, _print_stream_dots(data)
+
+    def test_pdf_pages_order_and_options(self):
+        self.need_pdf()
+        D, L = self.D, self.L
+        doc = D.load([self.pdf])
+        seen = []
+        result, (job, pages, dots) = self.stream(doc, progress=seen.append)
+        self.assertEqual(result.message, "Sent to CUPS as job 101 (4 pages).")
+        self.assertEqual([(p.phase, p.page, p.pages) for p in seen],
+                         [("render", i, 4) for i in range(1, 5)] + [("send", 0, 0)])
+        self.assertEqual(seen[0].text, "Preparing page 1 of 4…")
+        self.assertEqual(seen[-1].text, "Sending to CUPS…")
+        self.assertEqual(job["FILENAME"], "four.pdf")
+        self.assertEqual(job["USERNAME"], self.J._user())
+        self.assertEqual(len(pages), 4)
+        for p in pages:
+            f = p["fields"]
+            self.assertEqual((f["PAPER"], f["PAPERWIDTH"], f["PAPERLENGTH"], f["RESOLUTION"],
+                              f["MEDIATYPE"], f["COPIES"]),
+                             ("A6", "2480", "3496", "600", "PLAINRECYCLE", "1"))
+        counts = [d.count(0, 0, d.w, d.h) for d in dots]
+        self.assertEqual(counts, sorted(counts))  # page i has i bars
+        bar = 60 / 25.4 * 600 * 5 / 25.4 * 600  # a black bar, all dots
+        for a, b in zip(counts, counts[1:]):
+            self.assertAlmostEqual(b - a, bar, delta=0.03 * bar)
+        # range and last page first: 2-4 backwards
+        _, (_, pages, dots) = self.stream(doc, pages=[3, 2, 1])
+        self.assertEqual([d.count(0, 0, d.w, d.h) for d in dots], counts[:0:-1])
+        # copies collated, toner save, paper type
+        _, (_, pages, dots) = self.stream(doc, pages=[0, 1], copies=2, toner_save=True,
+                                          media_type="Thick")
+        saved = [d.count(0, 0, d.w, d.h) for d in dots]
+        self.assertEqual(len(pages), 4)
+        self.assertEqual(saved[:2], saved[2:])
+        self.assertTrue(all(p["fields"]["MEDIATYPE"] == "CARDSTOCK" for p in pages))
+        self.assertLess(saved[0], counts[0] * 0.75)
+        _, (_, pages, dots) = self.stream(doc, pages=[0, 1], copies=2, collate=False)
+        self.assertEqual([p["fields"]["COPIES"] for p in pages], ["2", "2"])
+        # 1200 x 600 dpi: twice as many columns, about twice the dots
+        _, (_, pages, dots) = self.stream(doc, pages=[3], xdpi=1200)
+        f = pages[0]["fields"]
+        self.assertEqual((f["PAPERWIDTH"], f["PAPERLENGTH"], f["RESOLUTION"]),
+                         ("4961", "3496", "1200"))
+        self.assertAlmostEqual(dots[0].count(0, 0, dots[0].w, dots[0].h) / counts[3], 2,
+                               delta=0.1)
+
+    def test_scanned_text_reaches_the_stream(self):
+        self.need_pdf()
+        doc = self.D.load([self.grey])
+        _, (_, _, off) = self.stream(doc)
+        _, (_, _, bold) = self.stream(doc, scan_text="Bold")
+        n_off, n_bold = (d[0].count(0, 0, d[0].w, d[0].h) for d in (off, bold))
+        self.assertGreater(n_bold, n_off * 1.3)  # faded text printed solid
+        # the preview shows it: encoder preview mode, darker than the plain one
+        J, L = self.J, self.L
+        p0 = J.prepare(doc, L.Paper.A6, self.D.Styles(), scan_level=0)
+        p2 = J.prepare(doc, L.Paper.A6, self.D.Styles(), scan_level=2)
+        self.assertEqual((p2.preview.width(), p2.preview.height()), (480, 677))
+        self.assertEqual(p2.preview_note, "")
+
+        def ink(img):
+            return sum(255 - img.pixelColor(x, y).lightness()
+                       for y in range(0, img.height(), 2) for x in range(0, img.width(), 2))
+        self.assertGreater(ink(p2.preview), ink(p0.preview) * 1.2)
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": "/nonexistent/encoder"}):
+            p = J.prepare(doc, L.Paper.A6, self.D.Styles(), scan_level=2)
+        self.assertEqual(p.preview_note, "Preview without Scanned text")
+        self.assertEqual(J.preview_label(p), "Preview\nPreview without Scanned text")
+
+    def test_bold_text(self):
+        self.need_pdf()
+        try:
+            from ricoh_monitor import pdfbold  # noqa: F401 - the PDF rewrite
+        except ImportError:
+            self.skipTest("pdfbold not available")
+        D, J, L = self.D, self.J, self.L
+        A6 = L.Paper.A6
+        doc = D.load([self.grey])
+        _, (_, _, off) = self.stream(doc)
+        bold = D.Styles(pdf_bold=3)
+        _, (_, _, thick) = self.stream(doc, styles=bold)
+        n_off, n_bold = (d[0].count(0, 0, d[0].w, d[0].h) for d in (off, thick))
+        self.assertGreater(n_bold, n_off * 1.2)
+        self.assertEqual((doc.remarks(A6, bold), doc.no_text_to_bold(bold)), ("", False))
+        work = doc.work_dir()
+        self.assertTrue(os.path.exists(os.path.join(work, "bold-3.pdf")))
+        doc.close()
+        self.assertFalse(os.path.exists(work))
+        # no text at all (bars): the original prints, and the notes say why
+        bars = D.load([self.pdf])
+        p = J.prepare(bars, A6, D.Styles(pdf_bold=2))
+        self.assertEqual(p.remarks, "This PDF has no text to make bold (scanned pages are "
+                                    "pictures, and some PDFs draw their letters as shapes). "
+                                    "Try Scanned text in Printer settings for scanned pages.")
+        self.assertTrue(bars.no_text_to_bold(D.Styles(pdf_bold=2)))
+        _, (_, _, plain) = self.stream(bars, pages=[0])
+        _, (_, _, same) = self.stream(bars, pages=[0], styles=D.Styles(pdf_bold=2))
+        self.assertEqual(plain[0].bits, same[0].bits)
+        bars.close()
+
+    def test_photo_and_text(self):
+        D, L = self.D, self.L
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QColor, QImage, QPainter
+        # a 1-inch black square at 300 dpi, Actual size: 600 x 600 printer dots
+        img = QImage(600, 450, QImage.Format_RGB32)
+        img.fill(QColor(255, 255, 255))
+        p = QPainter(img)
+        p.fillRect(QRect(150, 75, 300, 300), QColor(0, 0, 0))
+        p.end()
+        img.setDotsPerMeterX(round(300 / 0.0254))
+        img.setDotsPerMeterY(round(300 / 0.0254))
+        path = os.path.join(self.tmp.name, "square.png")
+        img.save(path)
+        doc = D.load([path])
+        actual = D.Styles(photo=D.PhotoStyle(size=L.Scale.ACTUAL))
+        _, (_, pages, dots) = self.stream(doc, styles=actual)
+        d = dots[0]
+        self.assertAlmostEqual(d.count(0, 0, d.w, d.h), 600 * 600, delta=0.02 * 600 * 600)
+        cx, cy = d.w // 2, d.h // 2
+        self.assertGreater(d.count(cx - 250, cy - 250, cx + 250, cy + 250), 0.99 * 500 * 500)
+        # Fit: as large as the printable area (turned: the photo is landscape)
+        _, (_, _, dots) = self.stream(doc)
+        self.assertGreater(dots[0].count(0, 0, d.w, d.h), 4 * 600 * 600)
+        # text: header and lines, a page per form feed
+        text = D.from_text("first page\n" + "line\n" * 10 + "\fsecond page", "notes")
+        _, (_, pages, dots) = self.stream(text, pages=[1, 0])
+        self.assertEqual(len(pages), 2)
+        n = [x.count(0, 0, x.w, x.h) for x in dots]
+        self.assertGreater(n[1], n[0] * 2)  # page 1 (11 lines) printed second
+        self.assertGreater(n[0], 1000)
+
+    def test_cancel(self):
+        self.need_pdf()
+        doc = self.D.load([self.pdf])
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        saved = tempfile.tempdir
+        tempfile.tempdir = work.name  # where the job's stream is made
+        self.addCleanup(setattr, tempfile, "tempdir", saved)
+        jobs = []
+
+        def stop_on_page_2(p):
+            if p.phase == "render" and p.page == 2:
+                jobs[0].cancel()
+        fake = _PrintFakeSubmit()
+        job = self.J.PrintJob(doc, self.D.Styles(), self.J.PrintOptions(paper=self.L.Paper.A6),
+                              "Q", submitter=fake)
+        jobs.append(job)
+        r = job.run(stop_on_page_2)
+        self.assertEqual((r.status, r.message, r.job_id), ("cancelled", "Cancelled.", None))
+        self.assertEqual(fake.jobs, [])
+        self.assertFalse(job.cancel())  # nothing left to stop
+        # cancelled while CUPS takes it: the queued job is cancelled
+        late = _PrintFakeSubmit(on_submit=lambda: job2.cancel())
+        job2 = self.J.PrintJob(doc, self.D.Styles(), self.J.PrintOptions(paper=self.L.Paper.A6),
+                               "Q", pages=[0], submitter=late)
+        r = job2.run()
+        self.assertEqual((r.status, r.job_id, late.cancelled), ("cancelled", 101, [101]))
+        self.assertEqual(os.listdir(work.name), [])  # no stream left behind
+
+    def test_checked_and_cancelled_late(self):
+        self.need_pdf()
+        doc = self.D.load([self.pdf])
+        # asked right before CUPS: a scan started there meanwhile
+        asked = []
+
+        def check():
+            asked.append(True)
+            return "Wait until the scan has finished."
+        fake = _PrintFakeSubmit()
+        job = self.J.PrintJob(doc, self.D.Styles(), self.J.PrintOptions(paper=self.L.Paper.A6),
+                              "Q", pages=[0], submitter=fake, check=check)
+        r = job.run()
+        self.assertEqual((r.status, r.job_id, r.message, asked, fake.jobs),
+                         ("failed", None, "Printing failed: Wait until the scan has finished.",
+                          [True], []))
+        _, r, fake = self.print_doc(doc, pages=[0])
+        self.assertEqual(r.status, "queued")
+        # cancelled while CUPS took it, and CUPS refused to cancel it: it is
+        # queued (and can be cancelled again), the message says both
+        jobs = []
+
+        class Refusing(_PrintFakeSubmit):
+            def cancel(self, job_id):
+                raise self.J.SubmitError("The job could not be cancelled: server busy")
+        Refusing.J = self.J
+        late = Refusing(on_submit=lambda: jobs[0].cancel())
+        jobs.append(self.J.PrintJob(doc, self.D.Styles(), self.J.PrintOptions(paper=self.L.Paper.A6),
+                                    "Q", pages=[0], submitter=late))
+        r = jobs[0].run()
+        self.assertEqual((r.status, r.job_id, r.error),
+                         ("queued", 101, "The job could not be cancelled: server busy"))
+        self.assertEqual(r.message, "Sent to CUPS as job 101 (1 page). The job could not be "
+                                    "cancelled: server busy")
+
+    def test_queued_job_can_be_cancelled(self):
+        self.need_pdf()
+        doc = self.D.load([self.pdf])
+        fake = _PrintFakeSubmit()
+        job = self.J.PrintJob(doc, self.D.Styles(), self.J.PrintOptions(paper=self.L.Paper.A6),
+                              "Q", pages=[0], submitter=fake)
+        self.assertEqual(job.run().job_id, 101)
+        self.assertTrue(job.cancel())
+        self.assertEqual(fake.cancelled, [101])
+
+    def test_encoder_errors(self):
+        self.need_pdf()
+        doc = self.D.load([self.pdf])
+        fail = os.path.join(self.tmp.name, "failing-encoder")
+        with open(fail, "w") as f:
+            f.write("#!/bin/sh\ncat >/dev/null\necho 'page 1: fine' >&2\n"
+                    "echo 'ERROR: Out of memory for Scanned text on a 1x1 page: print "
+                    "with RicohScanText=Off.' >&2\nexit 1\n")
+        os.chmod(fail, 0o755)
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": fail}):
+            _, r, fake = self.print_doc(doc, pages=[0], scan_text="Bold")
+        self.assertEqual(r.status, "failed")
+        self.assertEqual(r.message, "Printing failed: The print stream could not be made: "
+                                    "Not enough memory to print this page with Scanned text: "
+                                    "try it off.")
+        self.assertEqual(fake.jobs, [])
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": "/nonexistent/encoder"}):
+            _, r, _ = self.print_doc(doc, pages=[0])
+        self.assertEqual(r.message, "Printing failed: The ricoh-sp1xx-encode tool is not installed.")
+
+    def test_encoder_path(self):
+        J = self.J
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": "/x/enc"}):
+            self.assertEqual(J.encoder_path(), "/x/enc")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RICOH_SP1XX_ENCODE", None)
+            self.assertEqual(J.encoder_path(), os.path.abspath(ENCODER))
+            with mock.patch.object(J.os, "access", return_value=False), \
+                    mock.patch.object(J.shutil, "which", return_value=None):
+                self.assertRaises(J.EncoderMissing, J.encoder_path)
+        args = J.encoder_args(J.PrintOptions(copies=3, xdpi=1200, toner_save=True,
+                                             collate=False, scan_text="Bolder",
+                                             halftone="Text", media_type="Thin"), "T", "u")
+        self.assertEqual(args, ["-r", "1200", "-s", "595.2756x841.8898", "-m", "Thin",
+                                "-h", "Text", "-S", "Bolder", "-n", "3", "-U", "u",
+                                "-T", "T", "-t", "-u"])
+
+    def test_cups_submission(self):
+        J = self.J
+        cupsq = sys.modules["ricoh_monitor.cupsq"]
+        calls = []
+
+        class Conn:
+            def printFile(self, *a):  # noqa: N802 - pycups naming
+                calls.append(("printFile",) + a)
+                return 77
+
+            def cancelJob(self, job):  # noqa: N802
+                calls.append(("cancelJob", job))
+        fake_cups = types.SimpleNamespace(Connection=Conn, IPPError=type("IPPError", (Exception,), {}))
+        with mock.patch.object(cupsq, "cups", fake_cups):
+            s = J.CupsSubmitter()
+            self.assertEqual(s.submit("Q", "/tmp/x.prn", "Doc"), 77)
+            s.cancel(77)
+            s.submit("Q", "/tmp/x.prn", "r\udce9sum\udce9.txt")  # not UTF-8
+        # one copy said explicitly (the stream has the copies; a default of
+        # the queue would make the backend send it again)
+        self.assertEqual(calls, [("printFile", "Q", "/tmp/x.prn", "Doc",
+                                  {"raw": "true", "copies": "1"}),
+                                 ("cancelJob", 77),
+                                 ("printFile", "Q", "/tmp/x.prn", "r?sum?.txt",
+                                  {"raw": "true", "copies": "1"})])
+        # without pycups: lp -o raw (-n 1 over the user's lpoptions) and
+        # cancel (fakes on PATH); lp's answer read in English, whatever the
+        # user's language (this lp answers in German unless LC_ALL=C)
+        with tempfile.TemporaryDirectory() as bin_dir:
+            log = os.path.join(bin_dir, "log")
+            with open(os.path.join(bin_dir, "lp"), "w") as f:
+                f.write('#!/bin/sh\necho "lp $*" >> "%s"\n'
+                        'if [ -e "%s/mute" ]; then exit 0; fi\n'
+                        'if [ "$LC_ALL" = C ]; then echo "request id is Ricoh-SP-112-42 (1 file(s))"\n'
+                        'else echo "Anfrage-ID ist Ricoh-SP-112-42 (1 Datei(en))"; fi\n'
+                        % (log, bin_dir))
+            with open(os.path.join(bin_dir, "cancel"), "w") as f:
+                f.write('#!/bin/sh\necho "cancel $*" >> "%s"\n' % log)
+            for name in ("lp", "cancel"):
+                os.chmod(os.path.join(bin_dir, name), 0o755)
+            with mock.patch.object(cupsq, "cups", None), \
+                    mock.patch.dict(os.environ, {"PATH": bin_dir + os.pathsep + os.environ["PATH"],
+                                                 "LC_ALL": "de_DE.UTF-8", "LANG": "de_DE.UTF-8"}):
+                s = J.CupsSubmitter()
+                self.assertEqual(s.submit("Q", "/tmp/x.prn", "Doc"), 42)
+                s.cancel(42)
+                # no job number in its answer: an error, not job 0
+                open(os.path.join(bin_dir, "mute"), "w").close()
+                with self.assertRaises(J.SubmitError) as e:
+                    s.submit("Q", "/tmp/x.prn", "Doc")
+                self.assertEqual(str(e.exception), "CUPS did not take the job: lp did not say "
+                                                   "the job's number: ?")
+            with open(log) as f:
+                self.assertEqual(f.read().splitlines(),
+                                 ["lp -d Q -t Doc -n 1 -o raw /tmp/x.prn", "cancel 42",
+                                  "lp -d Q -t Doc -n 1 -o raw /tmp/x.prn"])
+        failing = types.SimpleNamespace(Connection=lambda: (_ for _ in ()).throw(RuntimeError("cupsd down")),
+                                        IPPError=type("IPPError", (Exception,), {}))
+        with mock.patch.object(cupsq, "cups", failing):
+            with self.assertRaises(J.SubmitError) as e:
+                J.CupsSubmitter().submit("Q", "/tmp/x.prn", "Doc")
+        self.assertEqual(str(e.exception), "CUPS did not take the job: cupsd down")
+
+    def test_prepare(self):
+        self.need_pdf()
+        J, L, D = self.J, self.L, self.D
+        doc = D.load([self.pdf])
+        p = J.prepare(doc, L.Paper.A6, D.Styles(), "2-3", True)
+        self.assertEqual((p.count, p.order, p.reversed, p.range_error, p.error),
+                         (4, [2, 1], True, None, None))
+        self.assertEqual((p.preview.width(), p.preview.height()), (480, 677))
+        self.assertEqual(J.summary_text(doc, p),
+                         "Ready: four.pdf (4 pages)\nPrinting pages 2–3, last page first.")
+        self.assertEqual(J.preview_label(p), "Preview of page 3, the first to print")
+        p = J.prepare(doc, L.Paper.A6, D.Styles(), "5")
+        self.assertEqual((p.order, p.range_error, p.preview), (None, "This document has 4 pages.", None))
+        p = J.prepare(doc, L.Paper.A6, D.Styles(), "", True)
+        self.assertEqual(J.summary_text(doc, p),
+                         "Ready: four.pdf (4 pages)\nPrinting all pages, last page first.")
+        with mock.patch.object(doc, "no_text_to_bold", return_value=True), \
+                mock.patch.object(doc, "remarks", return_value="This PDF has no text to make bold."):
+            p = J.prepare(doc, L.Paper.A6, D.Styles(pdf_bold=2))
+            self.assertEqual(p.remarks, "This PDF has no text to make bold. Try Scanned text in "
+                                        "Printer settings for scanned pages.")
+            p = J.prepare(doc, L.Paper.A6, D.Styles(pdf_bold=2), scan_level=1)
+            self.assertEqual(p.remarks, "This PDF has no text to make bold.")
+        with self.assertRaises(D.Cancelled):
+            J.prepare(doc, L.Paper.A6, D.Styles(), stop=lambda: True)
+        text = D.from_text("x", "note")
+        with mock.patch.object(text, "page_count", side_effect=D.DocumentError("broken")):
+            p = J.prepare(text, L.Paper.A6, D.Styles())
+        self.assertEqual(J.summary_text(text, p), "note: cannot prepare the pages: broken")
+        png = os.path.join(self.tmp.name, "one.png")
+        _print_two_colours(40, 30).save(png)
+        p = J.prepare(D.load([png]), L.Paper.A6, D.Styles(), "7", True)  # no page ranges
+        self.assertEqual((p.order, p.range_error, p.reversed), ([0], None, False))
+        self.assertEqual(J.preview_label(p), "Preview")
+
+
+# ---------------------------------------------------------------------------
+# The Print tab: gui/ricoh_monitor/printpanel.py, and its place in the window.
+
+def _print_panel_module():
+    _print_modules()  # QApplication, offscreen
+    sys.path.insert(0, os.path.join(ROOT, "gui"))
+    try:
+        from ricoh_monitor import printpanel
+        return printpanel
+    finally:
+        sys.path.pop(0)
+
+
+def _print_slow_encoder(path):
+    """An encoder that reads nothing: a job stays at its first page."""
+    with open(path, "w") as f:
+        f.write("#!/bin/sh\nexec sleep 60\n")
+    os.chmod(path, 0o755)
+
+
+def _print_text_file(path):
+    with open(path, "w") as f:
+        f.write("first page\n" + "line\n" * 10 + "\fsecond page\n")
+
+
+class _PrintTabHelpers:
+    """Waiting for the Print tab (`self.qapp`)."""
+
+    def wait_for(self, cond, panel, timeout=30):
+        end = time.monotonic() + timeout
+        while not cond():
+            if time.monotonic() > end:
+                self.fail("timed out; the tab says: %r / %r" % (
+                    panel.doc_text.text(), panel.message.text()))
+            self.qapp.processEvents()
+            time.sleep(0.005)
+
+    def ready(self, panel):
+        """The document is open and prepared for the settings shown."""
+        p = panel
+        self.wait_for(lambda: not p.loading and p.doc is not None and
+                      not p.prepare_timer.isActive() and
+                      p.prepared is not None and
+                      p.prepared[0] == p.prepare_gen, p)
+        return p.prepared[1]
+
+    def printed(self, panel):
+        """Print pressed: wait until the job ended."""
+        panel.print_btn.click()
+        self.wait_for(lambda: panel.job is None and not panel.checking,
+                      panel)
+
+    def leftovers(self, folder):
+        return [f for f in os.listdir(folder) if f.startswith("ricoh-print-")]
+
+
+class PrintTab(_PrintTabHelpers, unittest.TestCase):
+    """The Print tab on its own (offscreen Qt): documents, settings, the
+    preview and printing into a fake CUPS (nothing is printed)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.qapp, cls.L, cls.D, cls.J = _print_modules()
+        cls.P = _print_panel_module()
+        cls.tmp = tempfile.TemporaryDirectory()
+        t = cls.tmp.name
+        cls.pdf = os.path.join(t, "four.pdf")
+        if cls.D.HAVE_PDF:
+            _print_make_pdf(cls.pdf, 4)
+        cls.photos = []
+        for i, (w, h) in enumerate(((60, 40), (30, 50))):
+            path = os.path.join(t, "photo%d.png" % (i + 1))
+            _print_two_colours(w, h, dpi=72).save(path)
+            cls.photos.append(path)
+        cls.text = os.path.join(t, "notes.txt")
+        _print_text_file(cls.text)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.conf = os.path.join(self.dir, "conf.ini")
+        self.warnings = []
+        for patch in (
+                mock.patch.dict(os.environ, {"RICOH_MONITOR_CONFIG": self.conf,
+                                             "RICOH_SP1XX_ENCODE": ENCODER}),
+                mock.patch.object(self.P.QMessageBox, "warning",
+                                  lambda parent, title, text:
+                                  self.warnings.append(text))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.panel = self.new_panel()
+
+    def new_panel(self):
+        p = self.P.PrintPanel()
+        p.submitter = self.fake = _PrintFakeSubmit()
+        p.set_printer({"connected": True, "serial": "X"}, self.queue("Q"))
+        self.addCleanup(self.close_panel, p)
+        return p
+
+    def close_panel(self, p):
+        p.shutdown()
+        p.deleteLater()
+        self.qapp.processEvents()
+
+    def queue(self, name):
+        cupsq = sys.modules["ricoh_monitor.cupsq"]
+        return cupsq.Queue(name=name, make_model=MODEL,
+                           uri="ricohsp://RICOH/SP%20112SU?serial=X")
+
+    def need_pdf(self):
+        if not self.D.HAVE_PDF:
+            self.skipTest("QtPdf not installed")
+
+    def open(self, *paths, panel=None):
+        p = panel or self.panel
+        self.assertTrue(p.open_paths(list(paths)))
+        return self.ready(p)
+
+    def settle(self):
+        from PySide6.QtCore import QThreadPool
+        for _ in range(4):
+            QThreadPool.globalInstance().waitForDone(10000)
+            self.qapp.processEvents()
+
+    def rows(self, *widgets):
+        return [self.panel.format_form.isRowVisible(w) for w in widgets]
+
+    def test_pdf_photos_and_text(self):
+        p = self.panel
+        self.assertFalse(p.format_box.isVisibleTo(p))
+        self.assertIn("drop it on this tab", p.doc_text.text())
+        self.assertFalse(p.print_btn.isEnabled())
+        self.assertFalse(p.cancel_btn.isVisibleTo(p))
+        if self.D.HAVE_PDF:
+            r = self.open(self.pdf)
+            self.assertEqual(p.format_box.title(), "PDF settings")
+            self.assertEqual(self.rows(p.pages_edit, p.pdf_scale, p.pdf_bold,
+                                       p.photo_size, p.text_font, p.reverse),
+                             [True, True, True, False, False, True])
+            self.assertEqual(p.doc_text.text(), "Ready: four.pdf (4 pages)")
+            self.assertEqual(p.preview_text.text(),
+                             "Preview of page 1, the first to print")
+            self.assertEqual((r.order, p.preview.img.width()),
+                             ([0, 1, 2, 3], 480))
+            self.assertTrue(p.print_btn.isEnabled())
+            self.assertEqual(p.target_note.text(), "Queue: Q")
+        r = self.open(*self.photos)  # several photos: one per page
+        self.assertEqual(p.format_box.title(), "Photo settings")
+        self.assertEqual(self.rows(p.pages_edit, p.photo_size, p.photo_margin,
+                                   p.pdf_scale, p.text_font, p.reverse),
+                         [False, True, True, False, False, False])
+        self.assertEqual(p.doc_text.text(), "Ready: 2 photos (2 pages)")
+        self.assertEqual(r.order, [0, 1])
+        self.assertTrue(p.print_btn.isEnabled())
+        self.open(self.photos[0], self.text)  # decided by the first file
+        self.assertEqual(p.doc_text.text(), "Ready: photo1.png (1 page)\n"
+                         "1 item is not a photo and will be skipped.")
+        self.assertEqual(p.preview_text.text(), "Preview")
+        r = self.open(self.text)
+        self.assertEqual(p.format_box.title(), "Text settings")
+        self.assertEqual(self.rows(p.pages_edit, p.text_font, p.text_size,
+                                   p.text_header, p.reverse, p.pdf_scale),
+                         [True, True, True, True, True, False])
+        self.assertEqual(p.doc_text.text(), "Ready: notes.txt (2 pages)")
+        self.assertTrue(p.print_btn.isEnabled())
+        html = os.path.join(self.dir, "page.html")
+        with open(html, "w") as f:
+            f.write("<html><body>hello</body></html>\n")
+        self.assertTrue(p.open_paths([html]))
+        self.wait_for(lambda: not p.loading, p)
+        self.assertEqual(p.doc_text.text(), "Cannot open the document: Web "
+                         "pages print from the browser's own Print menu.")
+        self.assertIsNone(p.doc)
+        self.assertFalse(p.format_box.isVisibleTo(p))
+        self.assertFalse(p.print_btn.isEnabled())
+
+    def test_settings_are_remembered(self):
+        D, J, L = self.D, self.J, self.L
+        p = self.panel
+        # Android's defaults
+        self.assertEqual(
+            [p.paper_box.currentText(), p.quality.currentText(),
+             p.halftone.currentText(), p.scan_text.currentText(),
+             p.media.currentText(), p.copies.value(),
+             p.toner_save.isChecked(), p.pdf_scale.currentText(),
+             p.pdf_bold.currentText(), p.photo_size.currentText(),
+             p.photo_margin.currentText(), p.text_font.currentText(),
+             p.text_size.currentText(), p.text_margin.currentText(),
+             p.text_header.isChecked()],
+            ["A4", "600 dpi", "Photo (smooth greys)", "Off",
+             "Plain & Recycled", 1, False, "Auto (100 % on matching paper)",
+             "Off", "Fit to page", "Minimum (4.6 mm)", "Monospace", "10 pt",
+             "15 mm", True])
+        self.assertEqual((p.options(), p.styles()),
+                         (J.PrintOptions(), D.Styles()))
+        # The wheel over a choice not being edited scrolls the settings.
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        wheel = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0),
+                            QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                            Qt.NoScrollPhase, False)
+        self.qapp.sendEvent(p.paper_box, wheel)
+        self.assertEqual(p.paper_box.currentIndex(), 0)
+        for box, i in ((p.paper_box, 6), (p.quality, 1), (p.halftone, 1),
+                       (p.scan_text, 2), (p.media, 5), (p.pdf_scale, 1),
+                       (p.pdf_orientation, 2), (p.pdf_bold, 3),
+                       (p.photo_size, 2), (p.photo_orientation, 1),
+                       (p.photo_margin, 3), (p.text_font, 2),
+                       (p.text_size, 0), (p.text_margin, 3)):
+            box.setCurrentIndex(i)
+        p.copies.setValue(3)
+        p.toner_save.setChecked(True)
+        p.text_header.setChecked(False)
+        p.pages_edit.setText("2-3")
+        p.reverse.setChecked(True)
+        options = J.PrintOptions(paper=L.Paper.A6, copies=3, xdpi=1200,
+                                 halftone="Text", toner_save=True,
+                                 scan_text="Bold", media_type="Thick")
+        styles = D.Styles(
+            pdf_scale=L.Scale.FIT, pdf_orientation=L.Orientation.LANDSCAPE,
+            pdf_bold=3, photo=D.PhotoStyle(L.Scale.ACTUAL,
+                                           L.Orientation.PORTRAIT,
+                                           D.margin_pt(20)),
+            text=D.TextStyle(D.TextFont.SERIF, 8.0, D.margin_pt(25), False))
+        self.assertEqual((p.options(), p.styles()), (options, styles))
+        again = self.new_panel()
+        self.assertEqual((again.options(), again.styles()), (options, styles))
+        # The page range and Last page first are the document's.
+        self.assertEqual((again.pages_edit.text(), again.reverse.isChecked()),
+                         ("", False))
+        p.prefs.sync()
+        with open(self.conf) as f:
+            conf = f.read()
+        self.assertIn("[print]", conf)
+        self.assertNotIn("2-3", conf)
+        self.open(self.text)
+        self.assertEqual((p.pages_edit.text(), p.reverse.isChecked()),
+                         ("", False))
+        p.pages_edit.setText("2")
+        p.reverse.setChecked(True)
+        self.ready(p)
+        self.open(self.text)  # opened again: all pages, first page first
+        self.assertEqual((p.pages_edit.text(), p.reverse.isChecked()),
+                         ("", False))
+
+    def test_preview_follows_the_settings(self):
+        self.need_pdf()
+        L, P = self.L, self.P
+        p = self.panel
+        self.open(self.pdf)
+        self.assertEqual((p.preview.img.width(), p.preview.img.height()),
+                         (480, 679))  # on A4
+        # The Pages field is read 400 ms after typing.
+        p.pages_edit.setText("2")
+        self.assertTrue(p.prepare_timer.isActive())
+        self.assertEqual(p.prepare_timer.interval(), 400)
+        self.assertFalse(p.print_btn.isEnabled())  # until prepared again
+        self.ready(p)
+        self.assertEqual(p.preview_text.text(),
+                         "Preview of page 2, the first to print")
+        # A result overtaken by a newer change is dropped.
+        real = P.printjob.prepare
+        calls, gate = [], threading.Event()
+        self.addCleanup(gate.set)
+
+        def prepare(doc, paper, styles, *a, **kw):
+            calls.append(paper)
+            if len(calls) == 1:  # held, then finished despite the change
+                gate.wait(10)
+                kw["stop"] = None
+            return real(doc, paper, styles, *a, **kw)
+        with mock.patch.object(P.printjob, "prepare", prepare):
+            p.paper_box.setCurrentIndex(1)  # Letter: held
+            self.wait_for(lambda: calls, p)
+            self.assertFalse(p.print_btn.isEnabled())
+            p.paper_box.setCurrentIndex(6)  # A6
+            self.ready(p)
+            self.assertEqual(len(calls), 2)
+            gate.set()
+            self.settle()
+        self.assertEqual(calls, [L.Paper.LETTER, L.Paper.A6])
+        self.assertEqual(p.preview.img.height(), 677)  # A6's, not Letter's
+        self.assertTrue(p.print_btn.isEnabled())
+        # Scanned text: drawn by the encoder, else said so under it
+        with mock.patch.dict(os.environ,
+                             {"RICOH_SP1XX_ENCODE": "/nonexistent/encoder"}):
+            p.scan_text.setCurrentIndex(2)
+            self.ready(p)
+        self.assertEqual(p.preview_text.text(),
+                         "Preview of page 2, the first to print\n"
+                         "Preview without Scanned text")
+        p.scan_text.setCurrentIndex(1)
+        self.ready(p)
+        self.assertEqual(p.preview_text.text(),
+                         "Preview of page 2, the first to print")
+        # Bold text on a PDF of bars: a note says why nothing gets bolder
+        # (or why the bold copy failed); it still prints.
+        p.scan_text.setCurrentIndex(0)
+        p.pdf_bold.setCurrentIndex(2)
+        self.ready(p)
+        self.assertTrue("This PDF has no text to make bold" in
+                        p.doc_text.text() or "could not be made bold" in
+                        p.doc_text.text(), p.doc_text.text())
+        self.assertTrue(p.print_btn.isEnabled())
+        if "no text to make bold" in p.doc_text.text():
+            self.assertTrue(p.doc_text.text().endswith(
+                "Try Scanned text in Printer settings for scanned pages."))
+
+    def test_a_wrong_page_range_disables_print(self):
+        self.need_pdf()
+        p = self.panel
+        self.open(self.pdf)
+        for text, error in (
+                ("9", "This document has 4 pages."),
+                ("3-2", "“3-2”: put the lower page number first."),
+                ("x", "“x” is not a page or a range such as 2-5."),
+                ("0", "Pages are numbered from 1.")):
+            p.pages_edit.setText(text)
+            r = self.ready(p)
+            self.assertEqual((r.range_error, p.range_error.text()),
+                             (error, error))
+            self.assertTrue(p.format_form.isRowVisible(p.range_error))
+            self.assertFalse(p.print_btn.isEnabled())
+            self.assertEqual(p.doc_text.text(), "Ready: four.pdf (4 pages)")
+            self.assertIsNone(p.preview.img)
+            p.print_now()  # nothing happens
+            self.assertIsNone(p.job)
+        p.pages_edit.setText("2-3")
+        p.reverse.setChecked(True)
+        self.ready(p)
+        self.assertFalse(p.format_form.isRowVisible(p.range_error))
+        self.assertEqual(p.doc_text.text(), "Ready: four.pdf (4 pages)\n"
+                         "Printing pages 2–3, last page first.")
+        self.assertEqual(p.preview_text.text(),
+                         "Preview of page 3, the first to print")
+        self.assertTrue(p.print_btn.isEnabled())
+
+    def test_print_gives_the_stream_of_the_settings(self):
+        self.need_pdf()
+        J, L, P = self.J, self.L, self.P
+        p = self.panel
+        self.open(self.pdf)
+        p.paper_box.setCurrentIndex(6)  # A6, the PDF's own size
+        p.quality.setCurrentIndex(1)    # 1200 x 600 dpi
+        p.media.setCurrentIndex(5)      # Heavy (card stock)
+        p.copies.setValue(2)
+        p.toner_save.setChecked(True)
+        p.pages_edit.setText("2-3")
+        p.reverse.setChecked(True)
+        self.ready(p)
+        made, real = [], P.printjob.PrintJob
+
+        def job(*a, **kw):
+            made.append(real(*a, **kw))
+            return made[-1]
+        busy = []
+        p.busy_changed.connect(busy.append)
+        with mock.patch.object(P.printjob, "PrintJob", job):
+            p.print_btn.click()
+        self.assertEqual([w.isEnabled() for w in (
+            p.print_btn, p.choose_btn, p.paper_box, p.pages_edit, p.copies)],
+            [False] * 5)
+        self.assertTrue(p.cancel_btn.isVisibleTo(p))
+        self.assertTrue(p.progress.isVisibleTo(p))
+        self.wait_for(lambda: p.job is None, p)
+        self.assertEqual((busy, self.warnings), ([True, False], []))
+        self.assertEqual(p.message.text(), "Sent to CUPS as job 101 (4 pages).")
+        j = made[0]
+        self.assertEqual((j.queue, j.title, j.pages), ("Q", "four.pdf", [2, 1]))
+        self.assertEqual(j.options, J.PrintOptions(
+            paper=L.Paper.A6, copies=2, xdpi=1200, toner_save=True,
+            media_type="Thick"))
+        queue, data, title = self.fake.jobs[0]
+        self.assertEqual((queue, title), ("Q", "four.pdf"))
+        fields, pages, dots = _print_stream_dots(data)
+        self.assertEqual(fields["FILENAME"], "four.pdf")
+        self.assertEqual(len(pages), 4)  # 2 pages, 2 copies collated
+        for pg in pages:
+            f = pg["fields"]
+            self.assertEqual((f["PAPER"], f["PAPERWIDTH"], f["RESOLUTION"],
+                              f["MEDIATYPE"]),
+                             ("A6", "4961", "1200", "CARDSTOCK"))
+        n = [d.count(0, 0, d.w, d.h) for d in dots]
+        self.assertGreater(n[0], n[1])  # page 3 (3 bars) first
+        self.assertEqual(n[:2], n[2:])
+        self.assertTrue(p.print_btn.isEnabled())
+        self.assertFalse(p.progress.isVisibleTo(p))
+        # Without toner save the page takes about twice the dots.
+        p.toner_save.setChecked(False)
+        p.copies.setValue(1)
+        self.printed(p)
+        _, pages, plain = _print_stream_dots(self.fake.jobs[1][1])
+        self.assertEqual(len(pages), 2)
+        self.assertLess(n[0], plain[0].count(0, 0, plain[0].w,
+                                             plain[0].h) * 0.75)
+        # Queued: Cancel cancels the job in CUPS.
+        self.assertEqual(p.cancel_btn.text(), "Cancel job")
+        p.cancel_btn.click()
+        self.wait_for(lambda: p.queued is None, p)
+        self.assertEqual(self.fake.cancelled, [102])
+        self.assertEqual(p.message.text(), "Cancelled.")
+        self.assertFalse(p.cancel_btn.isVisibleTo(p))
+
+    def test_cancel_while_rendering(self):
+        p = self.panel
+        self.open(self.text)
+        slow = os.path.join(self.dir, "slow-encoder")
+        _print_slow_encoder(slow)
+        saved = tempfile.tempdir
+        tempfile.tempdir = self.dir  # where the job's stream is made
+        self.addCleanup(setattr, tempfile, "tempdir", saved)
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": slow}):
+            p.print_btn.click()
+            self.wait_for(lambda: p.message.text() ==
+                          "Preparing page 1 of 2…", p)
+            self.assertEqual((p.progress.maximum(), p.progress.value()), (2, 0))
+            self.assertEqual(p.cancel_btn.text(), "Cancel")
+            self.assertFalse(p.text_size.isEnabled())
+            p.cancel_btn.click()
+            self.assertEqual(p.message.text(), "Cancelling…")
+            self.assertFalse(p.cancel_btn.isEnabled())
+            self.wait_for(lambda: p.job is None, p)
+        self.assertEqual(p.message.text(), "Cancelled.")
+        self.assertEqual((self.fake.jobs, self.fake.cancelled, self.warnings),
+                         ([], [], []))
+        self.assertFalse(p.cancel_btn.isVisibleTo(p))
+        self.assertTrue(p.print_btn.isEnabled())
+        self.assertTrue(p.text_size.isEnabled())
+        self.assertEqual(self.leftovers(self.dir), [])
+        # A failing encoder: the error needs attention.
+        with mock.patch.dict(os.environ,
+                             {"RICOH_SP1XX_ENCODE": "/nonexistent/encoder"}):
+            self.printed(p)
+        failed = ("Printing failed: The ricoh-sp1xx-encode tool is not "
+                  "installed.")
+        self.assertEqual((p.message.text(), self.warnings), (failed, [failed]))
+
+    def test_cancel_job_always_ends(self):
+        p = self.panel
+        self.open(self.text)
+        self.printed(p)
+        self.assertEqual(p.cancel_btn.text(), "Cancel job")
+        p.jobs_listed("Q", {101})  # CUPS lists it
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        real = self.fake.cancel
+        self.fake.cancel = lambda job: (gate.wait(10), real(job))
+        p.cancel_btn.click()
+        self.assertEqual(p.message.text(), "Cancelling…")
+        p.jobs_listed("Q", set())  # and then no longer (cancelled meanwhile)
+        gate.set()
+        self.wait_for(lambda: p.cancelling is None, p)
+        self.assertEqual((p.message.text(), self.fake.cancelled), ("Cancelled.", [101]))
+        self.assertFalse(p.cancel_btn.isVisibleTo(p))
+        # CUPS refuses, and another printer is selected meanwhile: the
+        # refusal is still shown
+        self.printed(p)
+        gate2 = threading.Event()
+        self.addCleanup(gate2.set)
+        refusal = "The job could not be cancelled: not possible"
+
+        def refuse(job):
+            gate2.wait(10)
+            raise self.J.SubmitError(refusal)
+        self.fake.cancel = refuse
+        p.cancel_btn.click()
+        p.set_printer({"connected": True, "serial": "Y"}, self.queue("R"))
+        gate2.set()
+        self.wait_for(lambda: p.cancelling is None, p)
+        self.assertEqual((p.message.text(), self.warnings), (refusal, [refusal]))
+        self.assertTrue(p.print_btn.isEnabled())
+
+    def test_cancel_refused_while_queued(self):
+        # Cancel pressed while CUPS takes the job, and CUPS refuses to
+        # cancel it: it is queued, and Cancel job stays for it.
+        p = self.panel
+        self.open(self.text)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.fake.on_submit = lambda: gate.wait(10)
+        refusal = "The job could not be cancelled: server busy"
+
+        def refuse(job):
+            raise self.J.SubmitError(refusal)
+        self.fake.cancel = refuse
+        p.print_btn.click()
+        self.wait_for(lambda: len(self.fake.jobs) == 1, p)
+        p.cancel_btn.click()
+        self.assertEqual(p.message.text(), "Cancelling…")
+        self.wait_for(lambda: p.job.cancelled, p)  # before CUPS answered
+        gate.set()
+        self.wait_for(lambda: p.job is None and p.cancelling is None, p)
+        self.assertEqual(p.message.text(), "Sent to CUPS as job 101 (2 pages). " + refusal)
+        self.assertEqual(self.warnings, [refusal])
+        self.assertEqual((p.queued[:2], p.cancel_btn.text()), (["Q", 101], "Cancel job"))
+        self.assertTrue(p.cancel_btn.isEnabled())
+        self.fake.cancel = self.fake.cancelled.append  # now it can
+        p.cancel_btn.click()
+        self.wait_for(lambda: p.queued is None, p)
+        self.assertEqual((p.message.text(), self.fake.cancelled), ("Cancelled.", [101]))
+
+    def test_printer_changes_while_printing(self):
+        # The job goes to the queue it started on: the tab says so while it
+        # is sent; then it is on that printer's Status tab, not cancelled
+        # here while another printer is selected.
+        p = self.panel
+        self.open(self.text)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.fake.on_submit = lambda: gate.wait(10)
+        p.print_btn.click()
+        self.wait_for(lambda: len(self.fake.jobs) == 1, p)
+        p.set_printer({"connected": True, "serial": "Y"}, self.queue("R"))
+        self.assertEqual(p.target_note.text(), "Queue: Q")
+        gate.set()
+        self.wait_for(lambda: p.job is None, p)
+        self.assertEqual(p.message.text(), "Sent to CUPS as job 101 (2 pages).\nQueue: Q")
+        self.assertIsNone(p.queued)
+        self.assertFalse(p.cancel_btn.isVisibleTo(p))
+        self.assertEqual(p.target_note.text(), "Queue: R")
+        # A print server is asked first, and the printer changes meanwhile:
+        # not printed, and the tab says so.
+        ask = threading.Event()
+        self.addCleanup(ask.set)
+        p.server_busy = lambda host: (ask.wait(10), None)[1]
+        p.set_printer({"connected": True, "remote": {"host": "h", "port": 631,
+                                                     "queue": "S"}}, self.queue("Qh"))
+        p.print_btn.click()
+        self.assertTrue(p.checking)
+        p.set_printer({"connected": True, "serial": "X"}, self.queue("Q"))
+        ask.set()
+        self.wait_for(lambda: not p.checking, p)
+        self.assertEqual(p.message.text(), "Not printed: the printer or the document "
+                                           "changed meanwhile.")
+        self.assertEqual(len(self.fake.jobs), 1)
+        self.assertTrue(p.print_btn.isEnabled())
+
+    def test_scans_are_checked_right_before_cups(self):
+        # This app starts scanning the printer while the pages render: the
+        # job does not go to CUPS (the scan would reset the printer).
+        p = self.panel
+        self.open(self.text)
+        scanning = []
+        p.scanning_on = lambda entry: bool(scanning)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        real = self.P.printjob.PrintJob.run
+
+        def run(job, progress=None):
+            gate.wait(10)
+            return real(job, progress)
+        with mock.patch.object(self.P.printjob.PrintJob, "run", run):
+            p.print_btn.click()
+            self.assertIs(p.printing_to(), p.printer)  # the Scan tab asks
+            scanning.append(True)
+            p.scan_changed()
+            gate.set()
+            self.wait_for(lambda: p.job is None, p)
+        failed = "Printing failed: Wait until the scan has finished."
+        self.assertEqual((self.fake.jobs, p.message.text(), self.warnings),
+                         ([], failed, [failed]))
+        self.assertIsNone(p.printing_to())
+        # A print server's scanner: asked when Print is pressed, and again
+        # right before the job goes to CUPS.
+        scanning.clear()
+        p.scan_changed()
+        answers = [None, "scanning"]
+        p.server_busy = lambda host: answers.pop(0)
+        p.set_printer({"connected": True, "remote": {"host": "h", "port": 631,
+                                                     "queue": "S"}}, self.queue("Qh"))
+        self.printed(p)
+        self.assertEqual(p.message.text(), "Printing failed: The scanner of the print "
+                         "server at h is in use: print when the scan has finished.")
+        self.assertEqual((answers, self.fake.jobs), ([], []))
+        answers[:] = [None, "printing"]  # printing there: fine
+        self.printed(p)
+        self.assertEqual([j[0] for j in self.fake.jobs], ["Qh"])
+
+    def test_no_queue_no_print(self):
+        p = self.panel
+        self.open(self.text)
+        self.assertTrue(p.print_btn.isEnabled())
+        usb = {"connected": True, "serial": "X"}
+        p.set_printer(usb, None)
+        self.assertFalse(p.print_btn.isEnabled())
+        why = ("This printer has no CUPS queue: run install.sh, or connect a "
+               "print server (Print server…).")
+        self.assertEqual((p.target_note.text(), p.print_btn.toolTip()),
+                         (why, why))
+        p.print_now()
+        self.assertIsNone(p.job)
+        p.set_printer({"connected": True, "remote": {
+            "host": "h", "port": 631, "queue": "Q"}}, None)
+        self.assertEqual(p.target_note.text(), "No printer on this computer "
+                         "prints to it: add it with Print server….")
+        p.set_printer(None, None)
+        self.assertTrue(p.target_note.text().startswith("No printer found."))
+        self.assertFalse(p.print_btn.isEnabled())
+        # no queue known because CUPS cannot be asked: that is the reason
+        down = "The CUPS queues cannot be read: CUPS (cupsd) is not running."
+        p.set_printer(usb, None, down)
+        self.assertEqual((p.target_note.text(), p.print_btn.isEnabled()), (down, False))
+        p.set_printer(usb, self.queue("Q"))
+        self.assertTrue(p.print_btn.isEnabled())
+        # This app scans on that printer.
+        p.scanning_on = lambda entry: entry is usb
+        p.scan_changed()
+        self.assertFalse(p.print_btn.isEnabled())
+        self.assertEqual(p.target_note.text(),
+                         "Wait until the scan has finished.")
+        p.scanning_on = lambda entry: False
+        p.scan_changed()
+        self.assertTrue(p.print_btn.isEnabled())
+        self.assertEqual(self.fake.jobs, [])
+
+    def test_password(self):
+        self.need_pdf()
+        p = self.panel
+        src = os.path.join(ROOT, "android", "app", "src", "test", "resources",
+                           "pdf", "q_r4_aes128_meta.pdf")  # AES-128
+        path = os.path.join(self.dir, "invoice.pdf")
+        shutil.copy(src, path)
+        p.open_paths([path])
+        self.wait_for(lambda: p.password_dialog is not None, p)
+        dlg = p.password_dialog
+        self.assertTrue(dlg.isVisible())
+        self.assertEqual(p.doc_text.text(),
+                         "“invoice.pdf” is protected by a password.")
+        self.assertFalse(p.print_btn.isEnabled())
+        dlg.open_btn.click()  # nothing typed
+        self.wait_for(lambda: dlg.open_btn.isEnabled(), p)
+        self.assertEqual(dlg.status.text(), "Enter the password.")
+        dlg.field.setText("owner-r5")
+        dlg.open_btn.click()
+        self.assertEqual(dlg.status.text(), "Checking…")
+        self.assertFalse(dlg.open_btn.isEnabled())
+        self.wait_for(lambda: dlg.open_btn.isEnabled(), p)
+        self.assertEqual(dlg.status.text(), "Wrong password. Try again.")
+        self.assertTrue(dlg.isVisible())
+        dlg.reject()  # Cancel
+        self.assertIsNone(p.password_dialog)
+        self.assertFalse(p.loading)
+        self.assertEqual(p.doc_text.text(),
+                         "Not opened: “invoice.pdf” needs its password.")
+        # A newer document replaces one waiting for its password.
+        p.open_paths([path])
+        self.wait_for(lambda: p.password_dialog is not None, p)
+        dlg = p.password_dialog
+        self.assertTrue(p.open_paths([self.text]))
+        self.assertIsNone(p.password_dialog)
+        self.assertFalse(dlg.isVisible())
+        self.ready(p)
+        self.assertEqual(p.doc_text.text(), "Ready: notes.txt (2 pages)")
+        # The user password opens it, and it prints.
+        p.open_paths([path])
+        self.wait_for(lambda: p.password_dialog is not None, p)
+        dlg = p.password_dialog
+        dlg.field.setText("user-r4")
+        dlg.field.returnPressed.emit()
+        self.ready(p)
+        self.assertIsNone(p.password_dialog)
+        self.assertEqual(p.doc_text.text(), "Ready: invoice.pdf (3 pages)")
+        self.assertEqual(p.doc.password, "user-r4")
+        p.pages_edit.setText("1")
+        self.ready(p)
+        self.printed(p)
+        _, pages, dots = _print_stream_dots(self.fake.jobs[0][1])
+        self.assertEqual(len(pages), 1)
+        self.assertGreater(dots[0].count(0, 0, dots[0].w, dots[0].h), 1000)
+
+    def test_drop_files_and_text(self):
+        from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDragEnterEvent, QDropEvent
+        p = self.panel
+
+        def drop(md):
+            enter = QDragEnterEvent(QPoint(5, 5), Qt.CopyAction, md,
+                                    Qt.LeftButton, Qt.NoModifier)
+            p.dragEnterEvent(enter)
+            if not enter.isAccepted():
+                return False
+            ev = QDropEvent(QPointF(5, 5), Qt.CopyAction, md, Qt.LeftButton,
+                            Qt.NoModifier)
+            p.dropEvent(ev)
+            return ev.isAccepted()
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(x) for x in self.photos])
+        self.assertTrue(drop(md))
+        self.ready(p)
+        self.assertEqual(p.doc_text.text(), "Ready: 2 photos (2 pages)")
+        md = QMimeData()
+        md.setText("Dear printer,\nhello.\n")
+        self.assertTrue(drop(md))
+        self.ready(p)
+        self.assertEqual((p.doc.kind, p.doc_text.text()),
+                         ("text", "Ready: Dropped text (1 page)"))
+        p.checking = True  # busy (asking a print server): no drops
+        self.assertFalse(drop(md))
+        p.checking = False
+        md = QMimeData()  # a link from a browser is not printed as text
+        md.setUrls([QUrl("https://example.org/a.pdf")])
+        md.setText("https://example.org/a.pdf")
+        self.assertFalse(drop(md))
+        md = QMimeData()  # a file's URL as text
+        md.setText(QUrl.fromLocalFile(self.text).toString())
+        self.assertTrue(drop(md))
+        self.ready(p)
+        self.assertEqual(p.doc_text.text(), "Ready: notes.txt (2 pages)")
+        import urllib.parse
+        self.open(*self.photos)
+        md = QMimeData()  # file://localhost/..., as some programs write it
+        md.setText("file://localhost" + urllib.parse.quote(self.text))
+        self.assertTrue(drop(md))
+        self.ready(p)
+        self.assertEqual(p.doc_text.text(), "Ready: notes.txt (2 pages)")
+        md = QMimeData()  # a file on another computer is not printed
+        md.setUrls([QUrl("file://elsewhere" + urllib.parse.quote(self.text))])
+        self.assertFalse(drop(md))
+        # a file name that is not UTF-8: its bytes %-escaped in the URL
+        raw = os.path.join(os.fsencode(self.dir), b"caf\xe9.txt")
+        try:
+            with open(raw, "wb") as f:
+                f.write(b"caf\xe9\n")
+        except OSError:
+            return  # the file system takes only UTF-8 names
+        md = QMimeData()
+        md.setUrls([QUrl("file://" + urllib.parse.quote(raw))])
+        self.assertTrue(drop(md))
+        self.ready(p)
+        self.assertEqual(p.doc_text.text(), "Ready: caf\ufffd.txt (1 page)\n"
+                         "Read as Windows-1252 text (it is not UTF-8).")
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(self.dir)])  # a folder
+        self.assertTrue(drop(md))
+        self.wait_for(lambda: not p.loading, p)
+        self.assertEqual(p.doc_text.text(), "Cannot open the document: “%s” is a "
+                         "folder, not a file." % os.path.basename(self.dir))
+
+    def test_qtpdf_hint(self):
+        P = self.P
+
+        def pkg(*ids):
+            return P.qtpdf_package(set(ids), "/usr/lib/python3/site-packages/"
+                                             "PySide6")
+        self.assertEqual([pkg("debian"), pkg("ubuntu", "debian"), pkg("arch"),
+                          pkg("manjaro", "arch"), pkg("alpine"),
+                          pkg("postmarketos", "alpine"), pkg("fedora"),
+                          pkg("gentoo")],
+                         ["python3-pyside6.qtpdf", "python3-pyside6.qtpdf",
+                          "qt6-webengine", "qt6-webengine", "qt6-qtwebengine",
+                          "qt6-qtwebengine", "qt6-qtpdf", None])
+        self.assertEqual(P.qtpdf_package({"debian"}, "/home/u/venv/lib/"
+                                         "python3.13/site-packages/PySide6"),
+                         "pip")
+        osr = os.path.join(self.dir, "os-release")
+        with open(osr, "w") as f:
+            f.write('NAME="Linux Mint"\nID=linuxmint\nID_LIKE="ubuntu '
+                    'debian"\n')
+        self.assertEqual(P._os_ids(osr), {"linuxmint", "ubuntu", "debian"})
+        self.assertEqual(P.qtpdf_hint("qt6-webengine"),
+                         "Install the package qt6-webengine.")
+        self.assertEqual(P.qtpdf_hint("pip"),
+                         "Install the full PySide6 (pip install PySide6).")
+        # Without QtPdf PDFs are refused with the hint; the rest prints.
+        fake = os.path.join(self.dir, "letter.pdf")
+        with open(fake, "wb") as f:
+            f.write(b"%PDF-1.4\n%%EOF\n")
+        with mock.patch.object(self.D, "HAVE_PDF", False), \
+                mock.patch.object(P, "qtpdf_package",
+                                  return_value="python3-pyside6.qtpdf"):
+            p = self.new_panel()
+            self.assertIn("(QtPdf) is not installed. Install the package "
+                          "python3-pyside6.qtpdf.", p.doc_text.text())
+            self.assertTrue(p.open_paths([fake]))
+            self.wait_for(lambda: not p.loading, p)
+            self.assertEqual(p.doc_text.text(), "Cannot open the document: "
+                             "PDF files cannot be opened: the Qt PDF module "
+                             "(QtPdf) is not installed. Install the package "
+                             "python3-pyside6.qtpdf.")
+            self.open(self.photos[0], panel=p)
+            self.assertTrue(p.print_btn.isEnabled())
+
+
+@unittest.skipUnless(os.path.exists(FAKE_TOOL), "make fake first")
+class PrintWindow(_PrintTabHelpers, unittest.TestCase):
+    """The Print tab in the window, set up as Monitor is (offscreen Qt, the
+    fake tool, CUPS and the print server mocked): it prints to the selected
+    printer's queue through a mocked cupsq.print_raw."""
+
+    SERVER, URI, LABEL = Monitor.SERVER, Monitor.URI, Monitor.LABEL
+    USB_QUEUE = "Ricoh_SP_112SU"
+    USB_URI = "ricohsp://RICOH/SP%20112SU?serial=X000T000000"
+    setUpClass = classmethod(Monitor.setUpClass.__func__)
+    tearDown, wait, tool = Monitor.tearDown, Monitor.wait, Monitor.tool
+    queue, configure, serve = Monitor.queue, Monitor.configure, Monitor.serve
+    window, settle = Monitor.window, Monitor.settle
+
+    def setUp(self):
+        Monitor.setUp(self)
+        t = os.path.dirname(self.conf)
+        self.dir = t
+        self.text = os.path.join(t, "notes.txt")
+        _print_text_file(self.text)
+        self.printed_jobs = []
+        self.active_jobs = []  # active CUPS jobs, as cupsq.jobs lists them
+
+        def print_raw(queue, path, title):
+            with open(path, "rb") as f:
+                self.printed_jobs.append((queue, title, f.read()))
+            job = 41 + len(self.printed_jobs)
+            self.active_jobs.append({"job-id": job, "job-name": title,
+                                "job-originating-user-name": "me",
+                                "job-state": 3})
+            return job
+        self.cancelled_jobs = []
+        for patch in (
+                mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": ENCODER}),
+                mock.patch.object(self.app.cupsq, "print_raw", print_raw),
+                mock.patch.object(self.app.cupsq, "cancel_raw",
+                                  self.cancelled_jobs.append),
+                mock.patch.object(self.app.cupsq, "jobs",
+                                  lambda name, *a: [] if a else
+                                  list(self.active_jobs))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def usb_printer(self):
+        self.usb = self.tool("list")["printers"]
+        self.qs = [self.queue(self.USB_QUEUE, self.USB_URI)]
+
+    def test_print_tab_in_the_window(self):
+        self.usb_printer()
+        self.serve()
+        win = self.window()
+        self.assertEqual([win.tabs.tabText(i) for i in range(win.tabs.count())],
+                         ["Status", "Job Log", "User Tool", "Print Defaults",
+                          "System Info", "Scan", "Print"])
+        p = win.print_panel
+        self.assertEqual(p.queue.name, self.USB_QUEUE)
+        self.assertEqual(p.target_note.text(), "Queue: " + self.USB_QUEUE)
+        # ricoh-monitor FILE...: the Print tab with the file
+        win.open_files([self.text])
+        self.assertIs(win.tabs.currentWidget(), p)
+        self.ready(p)
+        self.printed(p)
+        self.assertEqual(p.message.text(), "Sent to CUPS as job 42 (2 pages).")
+        queue, title, data = self.printed_jobs[0]
+        self.assertEqual((queue, title), (self.USB_QUEUE, "notes.txt"))
+        _, pages, _ = _print_stream_dots(data)
+        self.assertEqual(len(pages), 2)
+        # The Status tab lists it (and can cancel it); the tab's Cancel
+        # stays while CUPS has the job.
+        self.wait(lambda: win.jobs_table.rowCount() == 1)
+        self.assertEqual(win.jobs_table.item(0, 0).text(), "42")
+        self.assertEqual(p.cancel_btn.text(), "Cancel job")
+        self.active_jobs.clear()  # printed
+        win.refresh_queue()
+        self.wait(lambda: not p.cancel_btn.isVisibleTo(p))
+        # The queue goes: Print is off, and the tab says why.
+        self.qs = []
+        win._tick()
+        self.wait(lambda: p.queue is None)
+        self.assertFalse(p.print_btn.isEnabled())
+        self.assertEqual(p.target_note.text(), "This printer has no CUPS "
+                         "queue: run install.sh, or connect a print server "
+                         "(Print server…).")
+        # CUPS cannot be asked (no pycups here): that is the reason given
+        with mock.patch.object(self.app.cupsq, "available", lambda: False), \
+                mock.patch.object(self.app.cupsq, "cups", None):
+            win._tick()
+            self.wait(lambda: p.cups_problem is not None)
+        self.assertEqual(p.target_note.text(), "The CUPS queues cannot be read: "
+                         "pycups (the python3-cups package) is not installed.")
+        self.assertEqual((self.warnings, self.cancelled_jobs), ([], []))
+
+    def test_not_while_the_printer_scans(self):
+        app = self.app
+        self.usb_printer()
+        self.configure(self.SERVER)
+        self.qs.append(self.queue())  # the print server's printer here
+        self.serve(busy="scanning")
+        win = self.window()
+        p = win.print_panel
+        win.open_files([self.text])
+        self.ready(p)
+        self.assertEqual(p.queue.name, self.USB_QUEUE)
+        sp = win.scan_panel
+        sp.scanners = [{"name": "ricoh2:libusb:001:005", "bus": 1,
+                        "address": 5, "host": None, "vendor": "RICOH"},
+                       {"name": "net:192.168.88.7:ricoh2:libusb:001:004",
+                        "bus": None, "address": None, "host": "192.168.88.7",
+                        "vendor": "RICOH"}]
+        usb, server = win.printers
+        # This app scans on the USB printer: not printed there meanwhile.
+        with mock.patch.object(sp, "scanning", return_value=True), \
+                mock.patch.object(sp, "scan_device", sp.scanners[0]["name"]):
+            self.assertTrue(win.scanning_on(usb))
+            self.assertFalse(win.scanning_on(server))
+            win._scan_busy(True)
+            self.assertFalse(p.print_btn.isEnabled())
+            self.assertEqual(p.target_note.text(),
+                             "Wait until the scan has finished.")
+        with mock.patch.object(sp, "scanning", return_value=True), \
+                mock.patch.object(sp, "scan_device", sp.scanners[1]["name"]):
+            self.assertEqual((win.scanning_on(usb), win.scanning_on(server)),
+                             (False, True))
+        win._scan_busy(False)  # the scan ended
+        self.assertTrue(p.print_btn.isEnabled())
+        # The print server's scanner is in use: asked before printing there.
+        win.selector.setCurrentIndex(1)
+        self.assertEqual(p.queue.name, self.SERVER["local"])
+        p.print_btn.click()
+        self.assertEqual(p.message.text(), "Asking the print server at "
+                         "192.168.88.7 whether its scanner is in use…")
+        self.assertFalse(p.print_btn.isEnabled())
+        self.wait(lambda: not p.checking)
+        self.assertEqual(p.message.text(), "The scanner of the print server "
+                         "at 192.168.88.7 is in use: print when the scan has "
+                         "finished.")
+        self.assertEqual(self.printed_jobs, [])
+        self.assertTrue(p.print_btn.isEnabled())
+        # Printing there: the job goes into its queue.
+        self.serve(busy="printing")
+        self.printed(p)
+        self.assertEqual([j[:2] for j in self.printed_jobs],
+                         [(self.SERVER["local"], "notes.txt")])
+
+    def test_no_scan_where_the_print_tab_prints(self):
+        # The Scan tab does not scan a printer the Print tab prepares a job
+        # for (a scan resets the printer: the job would break off), on USB
+        # or through a print server, and says why.
+        self.usb_printer()
+        self.configure(self.SERVER)
+        self.qs.append(self.queue())  # the print server's printer here
+        self.serve()
+        win = self.window()
+        p, sp = win.print_panel, win.scan_panel
+        usb_dev = "ricoh2:libusb:001:005"
+        net_dev = "net:192.168.88.7:ricoh2:libusb:001:004"
+        sp.scanners = [{"name": usb_dev, "bus": 1, "address": 5, "host": None,
+                        "vendor": "RICOH"},
+                       {"name": net_dev, "bus": None, "address": None,
+                        "host": "192.168.88.7", "vendor": "RICOH"}]
+        sp.folder_edit.setText(self.dir)
+        win.open_files([self.text])
+        self.ready(p)
+        slow = os.path.join(self.dir, "slow-encoder")
+        _print_slow_encoder(slow)
+        saved = tempfile.tempdir
+        tempfile.tempdir = self.dir
+        self.addCleanup(setattr, tempfile, "tempdir", saved)
+
+        def scan(dev):
+            """The Scan tab's Scan pressed for `dev`: whether it scanned."""
+            with mock.patch.object(sp.device_box, "currentData", return_value=dev), \
+                    mock.patch.object(self.app.scanner, "scanimage_path",
+                                      return_value="/bin/true"), \
+                    mock.patch.object(sp, "_scan") as started:
+                sp.dev_ready = True
+                sp.start()
+                self.wait(lambda: not sp.checking)
+            return started.called
+        refused = ("The Print tab is printing on this printer: scan when the "
+                   "job has finished.")
+        for index, there, elsewhere in ((0, usb_dev, net_dev), (1, net_dev, usb_dev)):
+            win.selector.setCurrentIndex(index)
+            self.ready(p)
+            with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": slow}):
+                p.print_btn.click()
+                self.wait(lambda: p.message.text().startswith("Preparing page 1"))
+                self.assertEqual((win.printing_on(there), win.printing_on(elsewhere)),
+                                 (True, False))
+                self.assertFalse(scan(there))
+                self.assertEqual(sp.message.text(), refused)
+                self.assertTrue(scan(elsewhere))
+                p.cancel_btn.click()
+                self.wait(lambda: p.job is None)
+            self.assertTrue(scan(there))
+        self.assertEqual((self.printed_jobs, self.warnings), ([], []))
+
+    def test_quit_while_printing(self):
+        self.usb_printer()
+        self.serve()
+        win = self.window()
+        p = win.print_panel
+        win.open_files([self.text])
+        self.ready(p)
+        slow = os.path.join(self.dir, "slow-encoder")
+        _print_slow_encoder(slow)
+        saved = tempfile.tempdir
+        tempfile.tempdir = self.dir
+        self.addCleanup(setattr, tempfile, "tempdir", saved)
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": slow}):
+            p.print_btn.click()
+            self.wait(lambda: p.message.text().startswith("Preparing page 1"))
+            job = p.job
+            # The job is cancelled first: the Scan tab's shutdown may wait
+            # for the workers, and the job would then go to CUPS.
+            scan_shutdown, order = win.scan_panel.shutdown, []
+            with mock.patch.object(win.scan_panel, "shutdown",
+                                   lambda: order.append(job.cancelled) or scan_shutdown()):
+                start = time.monotonic()
+                win.quitting_now()
+            self.assertLess(time.monotonic() - start, 10)
+            self.assertEqual(order, [True])
+        self.settle()
+        self.assertIsNone(p.job)
+        self.assertEqual(self.printed_jobs, [])
+        self.assertEqual(self.leftovers(self.dir), [])
+
+    def test_command_line(self):
+        app = self.app
+        here = os.getcwd()
+        self.assertEqual(app.file_args(["a.pdf", "-v", "file:///tmp/b%20c.txt",
+                                        "file://localhost/tmp/d.txt",
+                                        "file://elsewhere/tmp/e.txt",
+                                        "file:///tmp/caf%E9.txt", "--", "-x.txt"]),
+                         [os.path.join(here, "a.pdf"), "/tmp/b c.txt", "/tmp/d.txt",
+                          os.fsdecode(b"/tmp/caf\xe9.txt"), os.path.join(here, "-x.txt")])
+        self.assertEqual(app.file_args([]), [])
+        argv = ["prog", "-style", "fusion", "r\udce9sum\udce9.pdf", "x.txt"]
+        safe = app.qt_argv(argv)
+        self.assertEqual(safe[3], "r\ufffdsum\ufffd.pdf")
+        self.assertEqual(app.kept_args(argv, safe, ["prog", safe[3], "x.txt"]),
+                         ["prog", "r\udce9sum\udce9.pdf", "x.txt"])
+        # main(): Qt takes its options, the window gets the files as named
+        # (PySide crashed on an argument that is not UTF-8)
+        driver = (
+            "import json, os, sys\n"
+            "sys.path.insert(0, %r)\n"
+            "from ricoh_monitor import app\n"
+            "from PySide6.QtCore import QTimer\n"
+            "got = []\n"
+            "class Window:\n"
+            "    def show(self):\n"
+            "        QTimer.singleShot(0, app.QApplication.quit)\n"
+            "    def open_files(self, paths):\n"
+            "        got.extend(paths)\n"
+            "    def quitting_now(self):\n"
+            "        pass\n"
+            "app.MainWindow = Window\n"
+            "rc = app.main()\n"
+            "print(json.dumps([[os.fsencode(f).decode('latin-1') for f in got], rc]))\n"
+            % os.path.join(ROOT, "gui"))
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run([sys.executable, "-I", "-c", driver, "-platform", "offscreen",
+                                b"r\xe9sum\xe9.pdf", "file://localhost/tmp/a%20b.pdf",
+                                "file:///tmp/caf%E9.txt", "-v", "--", "-x.txt"],
+                               capture_output=True, cwd=tmp, timeout=120,
+                               env=dict(os.environ, RICOH_MONITOR_CONFIG=os.path.join(tmp, "c.ini")))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            files = [os.path.join(os.fsencode(tmp), b"r\xe9sum\xe9.pdf"), b"/tmp/a b.pdf",
+                     b"/tmp/caf\xe9.txt", os.path.join(os.fsencode(tmp), b"-x.txt")]
+            self.assertEqual(json.loads(r.stdout), [[f.decode("latin-1") for f in files], 0])
+        with open(os.path.join(ROOT, "gui", "ricoh-monitor.desktop")) as f:
+            self.assertIn("Exec=ricoh-monitor %F\n", f.read())
 
 
 if __name__ == "__main__":

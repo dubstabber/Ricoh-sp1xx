@@ -14,9 +14,9 @@ utility (notes in [`re/notes/`](re/notes)).
 | `ricohsp` (CUPS backend) | Sends jobs over USB and reports toner level and printer errors to CUPS |
 | PPDs for 9 models | SP 110/111/112, SU and SF variants; all Windows paper sizes the printer can feed |
 | `ricoh-sp1xx` (CLI) | Status, toner, counters, job log, printer settings and test pages, with `--json` output |
-| `ricoh-monitor` (GUI) | Replacement for Smart Organizing Monitor (PySide6), with a Scan tab for the SU/SF flatbed |
+| `ricoh-monitor` (GUI) | Replacement for Smart Organizing Monitor (PySide6), with a Print tab for PDFs, photos and text files and a Scan tab for the SU/SF flatbed |
 | Android app (`android/`) | Print and scan from a phone or tablet over USB OTG, plus status |
-| `ddst-encode` | Encodes PBM/PGM/PPM pages into a print stream (testing, printing without CUPS) |
+| `ricoh-sp1xx-encode` (`ddst-encode`) | Encodes PBM/PGM/PPM pages into a print stream (the monitor's Print tab, testing, printing without CUPS) |
 | `ricoh-sp1xx-server` | Live printer status and settings for the Android app, on a print server (`server-setup.sh`) |
 | `tests/hw/calibration.py` | Print-and-scan tone calibration using the printer's own scanner |
 
@@ -117,10 +117,23 @@ Alpine does not package jbigkit: `install.sh` downloads its source
 group change printers, and root is not in it, hence the `adduser` line.
 On Arch, `base-devel` already brings `gettext` and `pkgconf`.
 
-The utility (`ricoh-monitor`) needs PySide6 and pycups: `python3-pyside6`
-(or `pip install PySide6`) and `python3-cups` on Fedora and Debian,
-`pyside6` and `python-pycups` on Arch, `py3-pyside6` and `py3-pycups` on
-Alpine.
+The utility (`ricoh-monitor`) needs PySide6, with its Qt PDF module
+(QtPdf) for printing PDFs, and pycups:
+
+```sh
+# Fedora (QtPdf: qt6-qtpdf, a dependency)
+sudo dnf install python3-pyside6 python3-cups
+# Debian 13, Ubuntu 26.04 and newer (PySide6 is split into modules)
+sudo apt install python3-pyside6.qtwidgets python3-pyside6.qtpdf python3-cups
+# Arch Linux (pyside6's QtPdf needs qt6-webengine, an optional dependency)
+sudo pacman -S --needed pyside6 qt6-webengine python-pycups
+# Alpine, postmarketOS (QtPdf: qt6-qtwebengine, a dependency; not on armv7)
+doas apk add py3-pyside6 py3-pycups
+```
+
+With pip, `pip install PySide6` (the whole of it: PySide6-Essentials alone
+has no QtPdf). Without QtPdf the Print tab still prints photos and text
+files, and says which package to install for PDFs.
 
 ```sh
 ./install.sh            # build, install, migrate existing Ricoh queues
@@ -178,7 +191,8 @@ Fills, white text on dark boxes and photos are kept. It works on whole
 pages and applies to every page of the job, not only to the scanned ones.
 For barcodes and QR codes use Darker: Bold and Bolder can close their
 narrow gaps. In `ricoh-monitor` it is one of the print defaults of each
-queue (*Print Defaults* tab), like the other options here.
+queue (*Print Defaults* tab), like the other options here, and a printer
+setting of its [Print tab](#print-tab).
 
 Example: `lp -o RicohScanText=Bold file.pdf`
 
@@ -214,6 +228,70 @@ found ([`re/notes/set-framing-investigation.md`](re/notes/set-framing-investigat
 Service mode, firmware update, factory reset and serial/identity writes are
 deliberately not implemented. `RICOH_DISABLE_WRITES=1` makes the tool and GUI
 read-only.
+
+### Print tab
+
+`ricoh-monitor`'s **Print** tab prints PDFs, photos (several at once, one
+per page) and plain-text files on the printer selected at the top, with
+the Android app's print panel and its settings. Pick them with *Choose
+file…*, drop them on the tab, or start `ricoh-monitor FILE...` (the
+desktop entry passes files on too). It renders every page itself at the
+printer's resolution, PDFs with Qt's PDF module (pdfium, as Android does),
+and pipes them into `ricoh-sp1xx-encode`, which applies the same pipeline
+as the CUPS filter (tone correction, Scanned text, halftone, toner save,
+JBIG, copies); the finished stream goes to the printer's CUPS queue as a
+raw job, so it shows in the Status tab's jobs, where it can be cancelled.
+*Cancel* stops while the pages are prepared, and cancels the job in CUPS
+after that.
+
+* PDF: pages (`1-3, 5, 8-`), scale (Auto: 100 % when the page is the
+  paper's size, else fitted; Fit to printable area; Actual size),
+  orientation (Auto turns landscape pages; Portrait; Landscape), bold text,
+  last page first.
+* Photos: fit to page, fill the page (crop) or actual size from the file's
+  own resolution (photos without one are fitted), orientation, margins.
+* Text (`.txt`, `.csv`, logs, text dropped from another application):
+  font, size, margins, the file name and page numbers at the top, pages,
+  last page first.
+* Printer settings, for every format: paper size, 600 or 1200 × 600 dpi,
+  halftone, Scanned text, paper type, copies (up to 99), toner save.
+
+The settings are remembered per format; the pages and *Last page first*
+start afresh with each document. The preview shows the first page to
+print on its sheet, with notes when a setting does not work out (a wrong
+page range, which also disables *Print*; photos without a resolution, or
+cut at actual size). **Scanned text** ([`RicohScanText`](#printing-options))
+is previewed as it prints: the page goes through the encoder at 600 dpi.
+**Bold text** (Off, Slightly bolder, Bold, Extra bold) rewrites the PDF as
+the Android app does, so that its text is drawn filled and outlined in its
+own colour, 0.02, 0.035 or 0.055 em wider, without changing the layout;
+text that is part of a scan or drawn as shapes cannot be made bold (the
+note then points to Scanned text). Password-protected PDFs ask for their
+password, which is kept only while the document is open.
+
+A print server's printer (added with *Print server…*) prints the same
+way: the job goes into the local queue made for it, and the `ricohnet`
+backend sends the finished stream to the server. The tab asks the server
+whether its scanner is in use (when *Print* is pressed, and again right
+before the job goes to CUPS) and does not print then, nor to a printer
+this app is scanning on; the Scan tab in turn does not scan a printer the
+Print tab is printing on (a scan resets the printer). A printer without a
+CUPS queue cannot be printed to: the tab says to run `install.sh` or to
+connect a print server (or that CUPS cannot be asked: no pycups, or
+`cupsd` not running).
+
+`make install` installs the encoder (`build/ddst-encode`) as
+`ricoh-sp1xx-encode`; the tab uses `$RICOH_SP1XX_ENCODE` if set, then
+`build/ddst-encode` in a source checkout. It also prints without CUPS or
+a GUI, for example from Ghostscript's pages, and with `-G` it writes each
+page's grey after the Scanned text step as PGM instead of a print stream
+(`-P WxH` box-filters it down to that size: the tab's preview):
+
+```sh
+gs -q -sDEVICE=pgmraw -r600 -o - doc.pdf | ricoh-sp1xx-encode -T doc.pdf > job.prn
+lp -d Ricoh_SP_112SU -o raw job.prn
+ricoh-sp1xx-encode -G -S Bold -P 480x679 < page.ppm > preview.pgm
+```
 
 ## Tone calibration (optional)
 
@@ -320,10 +398,11 @@ On the clients:
   remember), or the local queue's state on a server without the service.
   Its Scan tab lists the server's scanner (it gives `scanimage` the
   server in `SANE_NET_HOSTS`) and does not start a scan there while the
-  server prints. Without the GUI, add the printer with the PPD of the
-  server's model (`lpinfo -m | grep ricoh-sp1xx`; no `sudo` for members
-  of CUPS's admin group, `wheel` on Fedora; an IPv6 address goes in
-  brackets):
+  server prints; its [Print tab](#print-tab) prints there too, and not
+  while the server's scanner is in use. Without the GUI, add the printer
+  with the PPD of the server's model (`lpinfo -m | grep ricoh-sp1xx`; no
+  `sudo` for members of CUPS's admin group, `wheel` on Fedora; an IPv6
+  address goes in brackets):
 
   ```sh
   sudo lpadmin -p Ricoh_SP_112SU_on_SERVER -E \
@@ -493,6 +572,8 @@ make test       # encoder, stream, PPD and CUPS-chain tests (no printer needed)
 python3 tests/ddst_decode.py stream.prn --pbm-dir pages/   # inspect a stream
 RICOH_SP1XX_TOOL=build/ricoh-sp1xx PYTHONPATH=gui python3 -m ricoh_monitor
 ```
+
+The monitor run from the source tree prints with `build/ddst-encode`.
 
 Layout:
 

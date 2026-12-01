@@ -1,5 +1,6 @@
 """CUPS integration: Ricoh SP 1xx queues, their state, jobs and options."""
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -137,6 +138,62 @@ def cancel_job(job_id):
 
 def print_file(queue, path, title, options=None):
     return cups.Connection().printFile(queue, path, title, options or {})
+
+
+def unavailable_text():
+    """Why the local CUPS queues cannot be read, once available() said so."""
+    if cups is None:
+        return _("The CUPS queues cannot be read: pycups (the python3-cups "
+                 "package) is not installed.")
+    return _("The CUPS queues cannot be read: CUPS (cupsd) is not running.")
+
+
+def job_title(title):
+    """A job title CUPS takes: UTF-8 (a file name that is not, kept by
+    Python as surrogates, gets "?" for its stray bytes)."""
+    return title.encode("utf-8", "replace").decode("utf-8")
+
+
+def print_raw(queue, path, title):
+    """Queues a finished printer stream as a raw job (CUPS runs no filters;
+    the backend sends it as it is) and returns the job id. pycups, else
+    lp -o raw. One copy, said explicitly: the stream has the copies, and
+    the backend would repeat it for a copies default (lp adds the user's
+    lpoptions). Raises cups.IPPError/RuntimeError or CalledProcessError."""
+    title = job_title(title)
+    if cups is not None:
+        return cups.Connection().printFile(queue, path, title,
+                                           {"raw": "true", "copies": "1"})
+    env = dict(os.environ, LC_ALL="C")  # its "request id is ..." in English
+    env.pop("LANGUAGE", None)
+    r = subprocess.run(["lp", "-d", queue, "-t", title, "-n", "1", "-o", "raw",
+                        os.path.abspath(path)],
+                       capture_output=True, text=True, check=True, env=env)
+    m = re.search(r"request id is .*-(\d+)", r.stdout)
+    if m is None:
+        raise RuntimeError(_("lp did not say the job's number: %s")
+                           % (r.stdout.strip() or r.stderr.strip() or "?"))
+    return int(m.group(1))
+
+
+def cancel_raw(job_id):
+    """Cancels a job queued by print_raw (pycups, else the cancel command)."""
+    if cups is not None:
+        cups.Connection().cancelJob(job_id)
+    else:
+        subprocess.run(["cancel", str(job_id)], capture_output=True, text=True,
+                       check=True)
+
+
+def error_text(e):
+    """A short message for a pycups or lp/cancel failure."""
+    if cups is not None and isinstance(e, cups.IPPError) and len(e.args) > 1:
+        return str(e.args[1])
+    if isinstance(e, subprocess.CalledProcessError):
+        return (e.stderr or "").strip() or str(e)
+    if isinstance(e, OSError):
+        return e.strerror or str(e)
+    return str(e) or type(e).__name__
 
 
 def print_text_page(queue, title, text, options=None):

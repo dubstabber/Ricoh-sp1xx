@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: ricoh-monitor 1.0.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 15:35+0100\n"
+"POT-Creation-Date: 2026-12-01 13:55+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,161 +16,162 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
-#: gui/ricoh_monitor/app.py:202 gui/ricoh_monitor/printer_text.py:128
+#: gui/ricoh_monitor/app.py:203 gui/ricoh_monitor/printer_text.py:128
 msgid "Empty"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:202 gui/ricoh_monitor/printer_text.py:127
+#: gui/ricoh_monitor/app.py:203 gui/ricoh_monitor/printer_text.py:127
 msgid "Almost empty"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:203 gui/ricoh_monitor/printer_text.py:77
+#: gui/ricoh_monitor/app.py:204 gui/ricoh_monitor/printer_text.py:77
 msgid "Unknown"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:211 gui/ricoh_monitor/printer_text.py:116
+#: gui/ricoh_monitor/app.py:212 gui/ricoh_monitor/printer_text.py:116
 msgid "Prepare a new print cartridge."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:212
+#: gui/ricoh_monitor/app.py:213
 msgid "Replace the print cartridge."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:264 gui/ricoh_monitor/app.py:919
-#: gui/ricoh_monitor/app.py:1763 gui/ricoh_monitor/app.py:1767
-#: gui/ricoh_monitor/app.py:1772 gui/ricoh_monitor/app.py:1805
+#: gui/ricoh_monitor/app.py:265 gui/ricoh_monitor/app.py:930
+#: gui/ricoh_monitor/app.py:1824 gui/ricoh_monitor/app.py:1828
+#: gui/ricoh_monitor/app.py:1833 gui/ricoh_monitor/app.py:1866
 msgid "Printer Configuration"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:274
+#: gui/ricoh_monitor/app.py:275
 msgid "General"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:294
+#: gui/ricoh_monitor/app.py:295
 msgid "No settings are available for this model."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:295
+#: gui/ricoh_monitor/app.py:296
 msgid "Settings"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:310
+#: gui/ricoh_monitor/app.py:311
 msgid ""
 "Read-only: writing to the printer is disabled (RICOH_DISABLE_WRITES=1). Use "
 "the printer's panel to change settings."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:343
+#: gui/ricoh_monitor/app.py:344
 #, python-format
 msgid "Unknown (%s)"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:448
+#: gui/ricoh_monitor/app.py:449
 msgid "Out of paper"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:449
+#: gui/ricoh_monitor/app.py:450
 msgid "Paper jam"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:450
+#: gui/ricoh_monitor/app.py:451
 msgid "Load the paper the job needs"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:451 gui/ricoh_monitor/printer_text.py:150
+#: gui/ricoh_monitor/app.py:452 gui/ricoh_monitor/printer_text.py:150
 msgid "Cover open"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:452
+#: gui/ricoh_monitor/app.py:453
 msgid "Toner low"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:453
+#: gui/ricoh_monitor/app.py:454
 msgid "Toner empty"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:454
+#: gui/ricoh_monitor/app.py:455
 msgid "No toner cartridge"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:455
+#: gui/ricoh_monitor/app.py:456
 msgid "Turn the printed stack over, then press Start"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:456
+#: gui/ricoh_monitor/app.py:457
 msgid "Service call: the printer needs repair"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:457
+#: gui/ricoh_monitor/app.py:458
 msgid "Connecting to the print server"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:459
+#: gui/ricoh_monitor/app.py:460
 msgid "Waiting for the print server to finish the job"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:460 gui/ricoh_monitor/app.py:490
+#: gui/ricoh_monitor/app.py:461 gui/ricoh_monitor/app.py:491
 msgid "Print queue paused"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:461
+#: gui/ricoh_monitor/app.py:462
 msgid "Printer offline"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:462
+#: gui/ricoh_monitor/app.py:463
 msgid "Printer error"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:488
+#: gui/ricoh_monitor/app.py:489
 msgid "Not accepting jobs"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:492 gui/ricoh_monitor/cupsq.py:13
-#: gui/ricoh_monitor/cupsq.py:129
+#: gui/ricoh_monitor/app.py:493 gui/ricoh_monitor/cupsq.py:14
+#: gui/ricoh_monitor/cupsq.py:131
 msgid "Printing"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:496
+#: gui/ricoh_monitor/app.py:497
 msgid "Print queue ready"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:505
+#: gui/ricoh_monitor/app.py:506
 msgid "Printing on the print server"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:506
+#: gui/ricoh_monitor/app.py:507
 msgid "Scanning on the print server"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:507
+#: gui/ricoh_monitor/app.py:508
 msgid "The print server is printing."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:508
+#: gui/ricoh_monitor/app.py:509
 msgid "The print server's scanner is in use."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:515
+#: gui/ricoh_monitor/app.py:516
 msgid "The print server could not read the printer."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:586
+#: gui/ricoh_monitor/app.py:587
 #, python-format
 msgid ""
 "The PIN of the print server at %s (set there with server-setup.sh --pin)."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:594
+#: gui/ricoh_monitor/app.py:595
 msgid "Remember on this computer"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:623 gui/ricoh_monitor/app.py:746
-#: gui/ricoh_monitor/app.py:1636
+#: gui/ricoh_monitor/app.py:624 gui/ricoh_monitor/app.py:747
+#: gui/ricoh_monitor/app.py:1697
 msgid "Print server"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:626
+#: gui/ricoh_monitor/app.py:627
 msgid ""
 "Print through a computer or phone that has the printer and shares it (server-"
 "setup.sh of this driver). Enter its address, for example 192.168.88.7. A "
@@ -178,235 +179,236 @@ msgid ""
 "it with all the driver's options."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:638
+#: gui/ricoh_monitor/app.py:639
 msgid "Address:"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:648
+#: gui/ricoh_monitor/app.py:649
 msgid "Connect"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:650
+#: gui/ricoh_monitor/app.py:651
 msgid "Remove"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:666
+#: gui/ricoh_monitor/app.py:667
 #, python-format
 msgid "Printer here: %s"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:707
+#: gui/ricoh_monitor/app.py:708
 msgid "Connecting…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:717
+#: gui/ricoh_monitor/app.py:718
 msgid "Which printer?"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:718
+#: gui/ricoh_monitor/app.py:719
 msgid "The print server shares these printers:"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:724
+#: gui/ricoh_monitor/app.py:725
 #, python-format
 msgid "Adding the printer for %s…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:746
+#: gui/ricoh_monitor/app.py:747
 #, python-format
 msgid ""
 "Remove the printer %s from this computer? Applications can then no longer "
 "print through the print server at %s."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:751
+#: gui/ricoh_monitor/app.py:752
 #, python-format
 msgid "Removing %s…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:757
+#: gui/ricoh_monitor/app.py:758
 #, python-format
 msgid "Removed the printer %s."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:797
+#: gui/ricoh_monitor/app.py:799
 msgid "Printer:"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:802
+#: gui/ricoh_monitor/app.py:804
 msgid "Refresh"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:805
+#: gui/ricoh_monitor/app.py:807
 msgid "Print server…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:807
+#: gui/ricoh_monitor/app.py:809
 msgid "Print and scan through a print server on the network"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:813 gui/ricoh_monitor/app.py:891
+#: gui/ricoh_monitor/app.py:818 gui/ricoh_monitor/app.py:902
 msgid "Status"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:814
+#: gui/ricoh_monitor/app.py:819
 msgid "Job Log"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:815
+#: gui/ricoh_monitor/app.py:820
 msgid "User Tool"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:816
+#: gui/ricoh_monitor/app.py:821
 msgid "Print Defaults"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:817
+#: gui/ricoh_monitor/app.py:822
 msgid "System Info"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:821 gui/ricoh_monitor/scanpanel.py:80
-#: gui/ricoh_monitor/scanpanel.py:273 gui/ricoh_monitor/scanpanel.py:305
+#: gui/ricoh_monitor/app.py:827 gui/ricoh_monitor/scanpanel.py:80
+#: gui/ricoh_monitor/scanpanel.py:275 gui/ricoh_monitor/scanpanel.py:307
 msgid "Scan"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:842
-msgid "Toner"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:847
-msgid "Paper (tray setting)"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:851
-msgid "Paper size:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:852
-msgid "Paper type:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:854
-msgid "Counter"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:857
-msgid "Total:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:859
-msgid "Print queue (CUPS)"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:865 gui/ricoh_monitor/app.py:1574
-msgid "Pause"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:869
-msgid "Queue:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:870
-msgid "State:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:871
-msgid "Driver:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:875
-msgid "Active jobs:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:876 gui/ricoh_monitor/app.py:894
-msgid "Job"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:876 gui/ricoh_monitor/app.py:894
-msgid "Name"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:876 gui/ricoh_monitor/app.py:894
-msgid "User"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:876 gui/ricoh_monitor/app.py:894
-msgid "State"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:879
-msgid "Cancel selected job"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:889
-msgid "Print log stored in the printer:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:890
-msgid "No."
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:890
-msgid "User Name"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:890
-msgid "File Name"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:890
-msgid "Page(s)"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:891
-msgid "Start Date"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:893
-msgid "Recently completed CUPS jobs:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:896
-msgid "Refresh log"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:907
-msgid "List / Test Print"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:910
-msgid "Test Page"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:911
-msgid "Configuration Page"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:912
-msgid "List / Test:"
-msgstr ""
-
-#: gui/ricoh_monitor/app.py:914 gui/ricoh_monitor/app.py:1736
-#: gui/ricoh_monitor/app.py:1740 gui/ricoh_monitor/app.py:1743
-#: gui/ricoh_monitor/app.py:1755
+#: gui/ricoh_monitor/app.py:832 gui/ricoh_monitor/app.py:925
+#: gui/ricoh_monitor/app.py:1797 gui/ricoh_monitor/app.py:1801
+#: gui/ricoh_monitor/app.py:1804 gui/ricoh_monitor/app.py:1816
+#: gui/ricoh_monitor/printpanel.py:477 gui/ricoh_monitor/printpanel.py:1106
 msgid "Print"
 msgstr ""
 
+#: gui/ricoh_monitor/app.py:853
+msgid "Toner"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:858
+msgid "Paper (tray setting)"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:862 gui/ricoh_monitor/printpanel.py:438
+msgid "Paper size:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:863 gui/ricoh_monitor/printpanel.py:442
+msgid "Paper type:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:865
+msgid "Counter"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:868
+msgid "Total:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:870
+msgid "Print queue (CUPS)"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:876 gui/ricoh_monitor/app.py:1632
+msgid "Pause"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:880
+msgid "Queue:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:881
+msgid "State:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:882
+msgid "Driver:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:886
+msgid "Active jobs:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:887 gui/ricoh_monitor/app.py:905
+msgid "Job"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:887 gui/ricoh_monitor/app.py:905
+msgid "Name"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:887 gui/ricoh_monitor/app.py:905
+msgid "User"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:887 gui/ricoh_monitor/app.py:905
+msgid "State"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:890
+msgid "Cancel selected job"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:900
+msgid "Print log stored in the printer:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:901
+msgid "No."
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:901
+msgid "User Name"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:901
+msgid "File Name"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:901
+msgid "Page(s)"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:902
+msgid "Start Date"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:904
+msgid "Recently completed CUPS jobs:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:907
+msgid "Refresh log"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:918
+msgid "List / Test Print"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:921
+msgid "Test Page"
+msgstr ""
+
 #: gui/ricoh_monitor/app.py:922
+msgid "Configuration Page"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:923
+msgid "List / Test:"
+msgstr ""
+
+#: gui/ricoh_monitor/app.py:933
 msgid ""
 "Settings stored in the printer: energy saver, tray paper size and type, I/O "
 "timeout, copy and registration settings."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:924
+#: gui/ricoh_monitor/app.py:935
 msgid "Printer Configuration…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:932
+#: gui/ricoh_monitor/app.py:943
 msgid "Two-sided printing"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:935
+#: gui/ricoh_monitor/app.py:946
 msgid ""
 "Choose “2-Sided Printing (manual)” in the print dialog. The printer prints "
 "all front sides and then waits (without an error light; this window comes to "
@@ -422,212 +424,216 @@ msgid ""
 "back the same way and print only the even pages (Page Set: even, one-sided)."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:959
+#: gui/ricoh_monitor/app.py:970
 msgid ""
 "Your default print settings for the selected queue (saved with lpoptions; "
 "applications can still override them)."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:971
+#: gui/ricoh_monitor/app.py:982
 msgid "Save defaults"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:981
+#: gui/ricoh_monitor/app.py:992
 msgid "System Information"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:984
+#: gui/ricoh_monitor/app.py:995
 msgid "Counters"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:998
+#: gui/ricoh_monitor/app.py:1009
 msgid "Show"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1000
+#: gui/ricoh_monitor/app.py:1011
 msgid "Quit"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1081
+#: gui/ricoh_monitor/app.py:1092
 #, python-format
 msgid "Added the printer %s: print to it from any application."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1198 gui/ricoh_monitor/remote.py:423
+#: gui/ricoh_monitor/app.py:1209 gui/ricoh_monitor/remote.py:423
 msgid "Wrong PIN."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1210
+#: gui/ricoh_monitor/app.py:1221
 msgid ""
 "Changes need a PIN on the print server: run server-setup.sh --pin there."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1279
+#: gui/ricoh_monitor/app.py:1291
 #, python-format
 msgid "  (serial %s)"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1281
+#: gui/ricoh_monitor/app.py:1293
 msgid " — not connected"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1309
+#: gui/ricoh_monitor/app.py:1321
 msgid "Reading printer status…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1320 gui/ricoh_monitor/app.py:1360
-#: gui/ricoh_monitor/scanpanel.py:633
+#: gui/ricoh_monitor/app.py:1332 gui/ricoh_monitor/app.py:1381
+#: gui/ricoh_monitor/scanpanel.py:647
 msgid "Scanning…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1378
+#: gui/ricoh_monitor/app.py:1436 gui/ricoh_monitor/printpanel.py:648
+#: gui/ricoh_monitor/printpanel.py:1021
 msgid "Wait until the scan has finished."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1393 gui/ricoh_monitor/printer_text.py:74
+#: gui/ricoh_monitor/app.py:1451 gui/ricoh_monitor/printer_text.py:74
 msgid "Printer"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1399 gui/ricoh_monitor/app.py:1409
+#: gui/ricoh_monitor/app.py:1457 gui/ricoh_monitor/app.py:1467
 msgid "Cannot look for printers"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1402
+#: gui/ricoh_monitor/app.py:1460
 msgid "No printer found"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1403
+#: gui/ricoh_monitor/app.py:1461
 msgid ""
 "Connect the printer by USB and switch it on, then press Refresh, or print "
 "through a print server (Print server…)."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1412
+#: gui/ricoh_monitor/app.py:1470
 msgid "Printer not connected"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1413 gui/ricoh_monitor/printer_text.py:106
+#: gui/ricoh_monitor/app.py:1471 gui/ricoh_monitor/printer_text.py:106
 msgid "Check that the printer is switched on and the USB cable is connected."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1437 gui/ricoh_monitor/app.py:1492
+#: gui/ricoh_monitor/app.py:1495 gui/ricoh_monitor/app.py:1550
 msgid "Cannot read printer status"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1480
+#: gui/ricoh_monitor/app.py:1538
 msgid "Cannot reach the print server"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1486
+#: gui/ricoh_monitor/app.py:1544
 #, python-format
 msgid "Through the print server at %s"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1506
+#: gui/ricoh_monitor/app.py:1564
 msgid "No live status"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1507
+#: gui/ricoh_monitor/app.py:1565 gui/ricoh_monitor/printpanel.py:643
 msgid "No printer on this computer prints to it: add it with Print server…."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1562
+#: gui/ricoh_monitor/app.py:1620
 msgid "No CUPS queue for this printer"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1570
+#: gui/ricoh_monitor/app.py:1628
 msgid " (default)"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1574 gui/ricoh_monitor/app.py:1694
+#: gui/ricoh_monitor/app.py:1632 gui/ricoh_monitor/app.py:1755
 msgid "Resume"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1579
+#: gui/ricoh_monitor/app.py:1637
 msgid "Old driver: "
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1580
+#: gui/ricoh_monitor/app.py:1638
 #, python-format
 msgid ""
 "%s\n"
 "Reinstall the queue with the ricoh-sp1xx PPD to get all options."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1611
+#: gui/ricoh_monitor/app.py:1672
 msgid "The printer's job log is read after the scan."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1637
+#: gui/ricoh_monitor/app.py:1698
 msgid "Queue there"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1638
+#: gui/ricoh_monitor/app.py:1699
 msgid "Printer here"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1639
+#: gui/ricoh_monitor/app.py:1700
 msgid "none: add it with Print server…"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1650
+#: gui/ricoh_monitor/app.py:1711
 msgid "Printer not connected."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1653
+#: gui/ricoh_monitor/app.py:1714
 msgid "Read after the scan."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1712
+#: gui/ricoh_monitor/app.py:1773
 msgid "Not permitted. You may need to be in the printer administration group."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1720
+#: gui/ricoh_monitor/app.py:1781
 msgid "Print queue"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1732
+#: gui/ricoh_monitor/app.py:1793 gui/ricoh_monitor/printpanel.py:668
+#: gui/ricoh_monitor/printpanel.py:1108 gui/ricoh_monitor/printpanel.py:1139
+#: gui/ricoh_monitor/printpanel.py:1150
 msgid "Cancel job"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1740 gui/ricoh_monitor/app.py:1768
+#: gui/ricoh_monitor/app.py:1801 gui/ricoh_monitor/app.py:1829
 msgid "Connect the printer first."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1759
+#: gui/ricoh_monitor/app.py:1820
 #, python-format
 msgid "%s sent to the printer."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1779
+#: gui/ricoh_monitor/app.py:1840
 msgid "Printer Configuration (print server)"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1790
+#: gui/ricoh_monitor/app.py:1851
 msgid "Printer settings updated."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1824
+#: gui/ricoh_monitor/app.py:1885
 msgid "No CUPS queue for this printer."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1853
+#: gui/ricoh_monitor/app.py:1914
 msgid ""
 "This queue uses an older driver, so only its basic options are shown. "
 "Install the ricoh-sp1xx PPD to get toner saving, density, halftone and "
 "manual duplex options."
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1857
+#: gui/ricoh_monitor/app.py:1918 gui/ricoh_monitor/printpanel.py:661
+#: gui/ricoh_monitor/printpanel.py:663 gui/ricoh_monitor/printpanel.py:1096
 #, python-format
 msgid "Queue: %s"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1870
+#: gui/ricoh_monitor/app.py:1931
 msgid "Print defaults"
 msgstr ""
 
-#: gui/ricoh_monitor/app.py:1872
+#: gui/ricoh_monitor/app.py:1933
 #, python-format
 msgid "Defaults saved for %s."
 msgstr ""
@@ -652,185 +658,191 @@ msgstr ""
 msgid "No scan yet."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:210 gui/ricoh_monitor/printer_text.py:88
+#: gui/ricoh_monitor/scanpanel.py:212 gui/ricoh_monitor/printer_text.py:88
 msgid "Scanner"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:218
+#: gui/ricoh_monitor/scanpanel.py:220
 msgid "Find"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:219
+#: gui/ricoh_monitor/scanpanel.py:221
 msgid "Look for scanners again"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:228
+#: gui/ricoh_monitor/scanpanel.py:230
 msgid "Scan settings"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:233
+#: gui/ricoh_monitor/scanpanel.py:235
 msgid "Mode:"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:234
+#: gui/ricoh_monitor/scanpanel.py:236
 msgid "Resolution:"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:235
+#: gui/ricoh_monitor/scanpanel.py:237
 msgid "Source:"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:244
+#: gui/ricoh_monitor/scanpanel.py:246
 msgid "Save to"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:252
+#: gui/ricoh_monitor/scanpanel.py:254
 msgid "Browse…"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:255
+#: gui/ricoh_monitor/scanpanel.py:257
 msgid "Folder:"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:258
+#: gui/ricoh_monitor/scanpanel.py:260
 msgid "File name:"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:265
+#: gui/ricoh_monitor/scanpanel.py:267
 msgid "Format:"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:269
+#: gui/ricoh_monitor/scanpanel.py:271
 msgid "Next file:"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:277
+#: gui/ricoh_monitor/scanpanel.py:279
 msgid "Save As…"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:280
+#: gui/ricoh_monitor/scanpanel.py:282
 msgid "Open Folder"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:290
+#: gui/ricoh_monitor/scanpanel.py:292
 msgid ""
 "Put the page face down on the glass, aligned with the corner mark, close the "
 "lid and press Scan."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:305
+#: gui/ricoh_monitor/scanpanel.py:307 gui/ricoh_monitor/printpanel.py:481
+#: gui/ricoh_monitor/printpanel.py:667
 msgid "Cancel"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:330
+#: gui/ricoh_monitor/scanpanel.py:332
 msgid "Choose a folder."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:438
+#: gui/ricoh_monitor/scanpanel.py:440
 msgid ""
 "scanimage (SANE) is not installed. Install the sane-backends package to scan."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:447
+#: gui/ricoh_monitor/scanpanel.py:449
 msgid "Looking for scanners…"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:486
+#: gui/ricoh_monitor/scanpanel.py:488
 msgid ""
 "No scanner found. Check that the printer is switched on and connected (the "
 "SU and SF models have a scanner), then press Find."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:502
+#: gui/ricoh_monitor/scanpanel.py:504
 msgid "Reading the scanner's options…"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:531
+#: gui/ricoh_monitor/scanpanel.py:533
 #, python-format
 msgid "Could not read the scanner's options (%s); using the defaults."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:539
+#: gui/ricoh_monitor/scanpanel.py:541
 #, python-format
 msgid "SANE device %s"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:545
+#: gui/ricoh_monitor/scanpanel.py:547
 #, python-format
 msgid " (the selected printer's scanner on %s, through its saned)"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:548
+#: gui/ricoh_monitor/scanpanel.py:550
 #, python-format
 msgid " (on %s, through its saned)"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:550
+#: gui/ricoh_monitor/scanpanel.py:552
 msgid " (the selected printer's scanner)"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:567
+#: gui/ricoh_monitor/scanpanel.py:569
 msgid "Choose a folder for the scans first."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:576
+#: gui/ricoh_monitor/scanpanel.py:580
 #, python-format
 msgid "Asking the print server at %s whether it prints…"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:593
+#: gui/ricoh_monitor/scanpanel.py:597
 #, python-format
 msgid ""
 "The print server at %s is printing: scan when the job has finished. A scan "
 "starting now would reset the printer and break the job off."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:643
+#: gui/ricoh_monitor/scanpanel.py:613
+msgid ""
+"The Print tab is printing on this printer: scan when the job has finished."
+msgstr ""
+
+#: gui/ricoh_monitor/scanpanel.py:657 gui/ricoh_monitor/printpanel.py:1118
 msgid "Cancelling…"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:667 gui/ricoh_monitor/scanner.py:68
+#: gui/ricoh_monitor/scanpanel.py:681 gui/ricoh_monitor/scanner.py:68
 #, python-format
 msgid "Cannot run scanimage: %s"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:685
+#: gui/ricoh_monitor/scanpanel.py:699
 msgid "Scan cancelled."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:699 gui/ricoh_monitor/scanpanel.py:781
+#: gui/ricoh_monitor/scanpanel.py:713 gui/ricoh_monitor/scanpanel.py:795
 msgid "Saving…"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:719
+#: gui/ricoh_monitor/scanpanel.py:733
 #, python-format
 msgid "Saved %s (%d × %d pixels%s)."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:721
+#: gui/ricoh_monitor/scanpanel.py:735
 #, python-format
 msgid ", %d dpi"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:735
+#: gui/ricoh_monitor/scanpanel.py:749
 msgid "Save scans in"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:747
+#: gui/ricoh_monitor/scanpanel.py:761
 #, python-format
 msgid "%s does not exist yet: it is created with the first scan."
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:756 gui/ricoh_monitor/scanpanel.py:776
+#: gui/ricoh_monitor/scanpanel.py:770 gui/ricoh_monitor/scanpanel.py:790
 msgid "Save scan as"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:776
+#: gui/ricoh_monitor/scanpanel.py:790
 #, python-format
 msgid "%s already exists. Replace it?"
 msgstr ""
 
-#: gui/ricoh_monitor/scanpanel.py:787
+#: gui/ricoh_monitor/scanpanel.py:801
 #, python-format
 msgid "Saved %s."
 msgstr ""
@@ -1077,32 +1089,47 @@ msgstr ""
 msgid "Cannot reach the print server's status service at %s (%s)."
 msgstr ""
 
-#: gui/ricoh_monitor/cupsq.py:13
+#: gui/ricoh_monitor/cupsq.py:14
 msgid "Idle"
 msgstr ""
 
-#: gui/ricoh_monitor/cupsq.py:13 gui/ricoh_monitor/cupsq.py:129
+#: gui/ricoh_monitor/cupsq.py:14 gui/ricoh_monitor/cupsq.py:131
 msgid "Stopped"
 msgstr ""
 
-#: gui/ricoh_monitor/cupsq.py:129
+#: gui/ricoh_monitor/cupsq.py:131
 msgid "Pending"
 msgstr ""
 
-#: gui/ricoh_monitor/cupsq.py:129
+#: gui/ricoh_monitor/cupsq.py:131
 msgid "Held"
 msgstr ""
 
-#: gui/ricoh_monitor/cupsq.py:130 gui/ricoh_monitor/printer_text.py:80
+#: gui/ricoh_monitor/cupsq.py:132 gui/ricoh_monitor/printer_text.py:80
 msgid "Cancelled"
 msgstr ""
 
-#: gui/ricoh_monitor/cupsq.py:130
+#: gui/ricoh_monitor/cupsq.py:132
 msgid "Aborted"
 msgstr ""
 
-#: gui/ricoh_monitor/cupsq.py:130 gui/ricoh_monitor/printer_text.py:81
+#: gui/ricoh_monitor/cupsq.py:132 gui/ricoh_monitor/printer_text.py:81
 msgid "Completed"
+msgstr ""
+
+#: gui/ricoh_monitor/cupsq.py:146
+msgid ""
+"The CUPS queues cannot be read: pycups (the python3-cups package) is not "
+"installed."
+msgstr ""
+
+#: gui/ricoh_monitor/cupsq.py:148
+msgid "The CUPS queues cannot be read: CUPS (cupsd) is not running."
+msgstr ""
+
+#: gui/ricoh_monitor/cupsq.py:174
+#, python-format
+msgid "lp did not say the job's number: %s"
 msgstr ""
 
 #: gui/ricoh_monitor/printer_text.py:5
@@ -1217,7 +1244,7 @@ msgstr ""
 msgid "0 sec"
 msgstr ""
 
-#: gui/ricoh_monitor/printer_text.py:33
+#: gui/ricoh_monitor/printer_text.py:33 gui/ricoh_monitor/pdfbold.py:59
 msgid "Off"
 msgstr ""
 
@@ -1225,19 +1252,19 @@ msgstr ""
 msgid "inch"
 msgstr ""
 
-#: gui/ricoh_monitor/printer_text.py:35
+#: gui/ricoh_monitor/printer_text.py:35 gui/ricoh_monitor/printpanel.py:57
 msgid "Recycled"
 msgstr ""
 
-#: gui/ricoh_monitor/printer_text.py:36
+#: gui/ricoh_monitor/printer_text.py:36 gui/ricoh_monitor/printpanel.py:58
 msgid "Thick"
 msgstr ""
 
-#: gui/ricoh_monitor/printer_text.py:37
+#: gui/ricoh_monitor/printer_text.py:37 gui/ricoh_monitor/printpanel.py:57
 msgid "Plain"
 msgstr ""
 
-#: gui/ricoh_monitor/printer_text.py:38
+#: gui/ricoh_monitor/printer_text.py:38 gui/ricoh_monitor/printpanel.py:57
 msgid "Thin"
 msgstr ""
 
@@ -1794,4 +1821,728 @@ msgstr ""
 
 #: gui/ricoh_monitor/printer_text.py:184
 msgid "Sending data to printer."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:38
+msgid "Auto"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:38
+msgid "Portrait"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:38
+msgid "Landscape"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:41
+#, no-python-format
+msgid "Auto (100 % on matching paper)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:42
+msgid "Fit to printable area"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:43
+msgid "Actual size (100 %)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:46 gui/ricoh_monitor/printpanel.py:55
+msgctxt "print option"
+msgid "Off"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:46 gui/ricoh_monitor/pdfbold.py:59
+msgid "Slightly bolder"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:47 gui/ricoh_monitor/pdfbold.py:59
+msgid "Bold"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:47 gui/ricoh_monitor/pdfbold.py:59
+msgid "Extra bold"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:48
+msgid "Fit to page"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:48
+msgid "Fill the page (crop)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:49
+msgid "Actual size (by its dpi)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:50
+msgid "Monospace"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:50
+msgid "Sans serif"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:50
+msgid "Serif"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:52
+msgid "Photo (smooth greys)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:52
+msgid "Text (fine detail)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:53
+msgid "Graphics (line screen)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:53
+msgid "Error diffusion"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:54
+msgid "Black and white only"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:55
+msgid "Darker"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:56
+msgid "Darker and bold"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:56
+msgid "Darker and extra bold"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:57
+msgid "Plain & Recycled"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:58
+msgid "Heavy (card stock)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:58
+msgid "Envelope"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:59
+msgid "Transparency"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:64
+msgid "PDF settings"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:64
+msgid "Photo settings"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:65
+msgid "Text settings"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:77
+msgid "Minimum (4.6 mm)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:77 gui/ricoh_monitor/printpanel.py:408
+#, python-format
+msgid "%d mm"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:123
+msgid "Install the full PySide6 (pip install PySide6)."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:125
+#, python-format
+msgid "Install the package %s."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:126
+msgid ""
+"Install your distribution's package of the Qt PDF module (python3-"
+"pyside6.qtpdf on Debian and Ubuntu, qt6-webengine on Arch Linux)."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:133 gui/ricoh_monitor/printdoc.py:803
+msgid "PDF files cannot be opened: the Qt PDF module (QtPdf) is not installed."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:146
+msgid "PDFs, photos and text files"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:147
+msgid "All files"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:179
+msgid "Preview of the first page to print"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:233
+msgid "Password needed"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:236
+#, python-format
+msgid "“%s” is protected. Enter its password to print it."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:242
+msgid "Password"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:245
+msgid "Show password"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:254
+msgid "Open"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:268
+msgid "Checking…"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:361
+msgid "Document"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:368
+msgid "Choose file…"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:379
+msgid "All (or e.g. 1-3, 5)"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:382
+msgid "Pages:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:391
+msgid "Scale:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:392 gui/ricoh_monitor/printpanel.py:401
+msgid "Orientation:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:393
+msgid "Bold text:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:400
+msgid "Size:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:402 gui/ricoh_monitor/printpanel.py:414
+msgid "Margins:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:405
+#, python-format
+msgid "%d pt"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:411
+msgid "File name and page numbers at the top"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:412
+msgid "Font:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:413
+msgid "Text size:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:416
+msgid "Last page first"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:423
+msgid "Printer settings"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:436
+msgid "Toner save"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:439
+msgid "Quality:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:440
+msgid "Halftone:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:441
+msgid "Scanned text:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:443
+msgid "Copies:"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:461 gui/ricoh_monitor/printpanel.py:873
+msgid "Drop a PDF, photos or a text file here."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:636
+msgid ""
+"No printer found. Connect the printer by USB and press Refresh, or print "
+"through a print server (Print server…)."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:645
+msgid ""
+"This printer has no CUPS queue: run install.sh, or connect a print server "
+"(Print server…)."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:682
+msgid "Choose a PDF, photos or a text file"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:706
+msgid "Opening…"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:744
+#, python-format
+msgid "Cannot open the document: %s"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:755 gui/ricoh_monitor/printpanel.py:961
+#, python-format
+msgid "%s: preparing the pages…"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:782 gui/ricoh_monitor/printdoc.py:177
+#, python-format
+msgid "“%s” is protected by a password."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:794
+#, python-format
+msgid "Not opened: “%s” needs its password."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:817
+msgid "Enter the password."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:818
+msgid "Wrong password. Try again."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:863
+msgid ""
+"Print a PDF, photos or a text file: choose it here, or drop it on this tab."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:987 gui/ricoh_monitor/printpanel.py:1024
+#, python-format
+msgid "Asking the print server at %s whether its scanner is in use…"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:1002 gui/ricoh_monitor/printpanel.py:1031
+#, python-format
+msgid ""
+"The scanner of the print server at %s is in use: print when the scan has "
+"finished."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:1007
+msgid "Not printed: the printer or the document changed meanwhile."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:1046
+msgid "Starting…"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:1060 gui/ricoh_monitor/printjob.py:465
+#: gui/ricoh_monitor/printjob.py:487
+#, python-format
+msgid "Printing failed: %s"
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:1083 gui/ricoh_monitor/printpanel.py:1156
+#: gui/ricoh_monitor/printjob.py:479 gui/ricoh_monitor/printjob.py:482
+#: gui/ricoh_monitor/printjob.py:485
+msgid "Cancelled."
+msgstr ""
+
+#: gui/ricoh_monitor/printpanel.py:1190
+msgid "Dropped text"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:109
+msgid "The ricoh-sp1xx-encode tool is not installed."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:156
+#, python-format
+msgid "The encoder cannot be started: %s"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:194
+msgid "Not enough memory to print this page with Scanned text: try it off."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:199
+#, python-format
+msgid "the encoder stopped (status %d)"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:268
+msgid "Preview without Scanned text"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:297
+msgid "the document has no pages"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:308
+msgid "Try Scanned text in Printer settings for scanned pages."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:319
+#, python-format
+msgid "%(name)s: cannot prepare the pages: %(error)s"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:322
+#, python-format
+msgid "Ready: %(name)s (%(pages)s)"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:329
+msgid "Printing all pages, last page first."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:331
+msgid "Printing all pages."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:333
+#, python-format
+msgid "Printing pages %s, last page first."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:335
+#, python-format
+msgid "Printing pages %s."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:345
+msgid "Preview"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:346
+#, python-format
+msgid "Preview of page %d, the first to print"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:360
+#, python-format
+msgid "CUPS did not take the job: %s"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:366
+#, python-format
+msgid "The job could not be cancelled: %s"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:453 gui/ricoh_monitor/printlayout.py:256
+msgid "No pages chosen."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:466
+msgid "Sending to CUPS…"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:471
+#, python-format
+msgid "Sent to CUPS as job %(job)d (%(pages)s)."
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:506
+#, python-format
+msgid "Preparing page %(page)d of %(pages)d…"
+msgstr ""
+
+#: gui/ricoh_monitor/printjob.py:521
+#, python-format
+msgid "The print stream could not be made: %s"
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:185
+msgid "Wrong password."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:238
+#, python-format
+msgid "Text files over %d MB are not printed."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:525
+msgid "the PDF's encryption cannot be removed here"
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:528
+msgid ""
+"The text could not be made bold: parts of the PDF could not be read. The "
+"original prints."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:530
+msgid ""
+"This PDF has no text to make bold (scanned pages are pictures, and some PDFs "
+"draw their letters as shapes)."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:536
+#, python-format
+msgid "the bold copy has %(pages)d pages, not %(expected)d"
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:539
+msgid "Some of the text could not be made bold."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:545
+msgid ""
+"The text could not be made bold: the PDF is too large. The original prints."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:549
+#, python-format
+msgid "The text could not be made bold: %s. The original prints."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:600
+msgid ""
+"The file does not say its resolution, so the photo is fitted to the page."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:605
+#, python-format
+msgid ""
+"At %(dpi)d dpi the photo is %(w)d × %(h)d mm, larger than the printable "
+"area: its edges are cut."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:611
+#, python-format
+msgid "%d of the photos does not say its resolution and is fitted to the page."
+msgid_plural ""
+"%d of the photos do not say their resolution and are fitted to the page."
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ricoh_monitor/printdoc.py:617
+#, python-format
+msgid ""
+"%d of the photos is larger than the printable area at its own resolution: "
+"the edges are cut."
+msgid_plural ""
+"%d of the photos are larger than the printable area at their own resolution: "
+"the edges are cut."
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ricoh_monitor/printdoc.py:706 gui/ricoh_monitor/printdoc.py:737
+msgid "This is not a PDF, a photo or a text file."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:711
+#, python-format
+msgid "“%s” is a folder, not a file."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:716
+msgid "Only the first file is printed."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:720
+msgid "Web pages print from the browser's own Print menu."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:725
+msgid "The file is empty."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:726
+msgid "Read as Windows-1252 text (it is not UTF-8)."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:738
+msgid "None of these is a photo."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:740
+#, python-format
+msgid "%d item is not a photo and will be skipped."
+msgid_plural "%d items are not photos and will be skipped."
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ricoh_monitor/printdoc.py:744
+#, python-format
+msgid "%d photo"
+msgid_plural "%d photos"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ricoh_monitor/printdoc.py:752
+msgid "The shared text is empty."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:794
+msgid "The file cannot be read."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:796 gui/ricoh_monitor/pdfsecurity.py:876
+msgid "This PDF's encryption cannot be decrypted here."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:798
+msgid "The file is not a PDF, or it is damaged."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:799
+msgid "The PDF cannot be opened."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:1031
+msgid "The page cannot be drawn (out of memory?)."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:1130
+#, python-format
+msgid "Cannot read image %s"
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:1200
+#, python-format
+msgid "The margins leave no room for text on %s paper."
+msgstr ""
+
+#: gui/ricoh_monitor/printdoc.py:1325
+#, python-format
+msgid "Page %(page)d of %(pages)d"
+msgstr ""
+
+#: gui/ricoh_monitor/printlayout.py:213
+#, python-format
+msgid "%d page"
+msgid_plural "%d pages"
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ricoh_monitor/printlayout.py:226
+msgid "all"
+msgstr ""
+
+#: gui/ricoh_monitor/printlayout.py:236
+#, python-format
+msgid "“%s” is not a page or a range such as 2-5."
+msgstr ""
+
+#: gui/ricoh_monitor/printlayout.py:248
+msgid "Pages are numbered from 1."
+msgstr ""
+
+#: gui/ricoh_monitor/printlayout.py:250
+#, python-format
+msgid "This document has %d page."
+msgid_plural "This document has %d pages."
+msgstr[0] ""
+msgstr[1] ""
+
+#: gui/ricoh_monitor/printlayout.py:253
+#, python-format
+msgid "“%s”: put the lower page number first."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:593
+msgid ""
+"This PDF is encrypted for certificate holders, not with a password; it "
+"cannot be opened here."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:596
+#, python-format
+msgid "This PDF uses the “%s” security handler, which is not supported."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:605
+msgid "The PDF's encryption has no revision number."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:608
+#, python-format
+msgid "This PDF's encryption (V%d R%d) is not supported."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:637
+#, python-format
+msgid "This PDF's crypt filter “%s” is not supported."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:645
+#, python-format
+msgid "The PDF's encryption names a crypt filter (“%s”) it does not define."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:687 gui/ricoh_monitor/pdfsecurity.py:690
+msgid "The PDF's encryption data is damaged."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:805
+msgid ""
+"There is not enough free storage to decrypt this PDF. Free some space and "
+"try again."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:818 gui/ricoh_monitor/pdfsecurity.py:824
+msgid "The PDF is too large to decrypt here."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:832 gui/ricoh_monitor/pdfsecurity.py:848
+#: gui/ricoh_monitor/pdfsecurity.py:870
+#, python-format
+msgid "The PDF is damaged (%s)."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:835
+msgid "The PDF is not encrypted, but it cannot be opened."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfsecurity.py:841
+msgid "The PDF's encryption dictionary is missing."
+msgstr ""
+
+#: gui/ricoh_monitor/pdfbold.py:1556
+msgid "the PDF takes too long to process"
+msgstr ""
+
+#: gui/ricoh_monitor/pdfbold.py:1574 gui/ricoh_monitor/pdfbold.py:1589
+msgid "the PDF needs too much memory"
+msgstr ""
+
+#: gui/ricoh_monitor/pdfbold.py:1575
+msgid "the PDF could not be processed"
 msgstr ""
