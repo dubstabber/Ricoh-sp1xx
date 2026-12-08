@@ -6,6 +6,13 @@ clean re-implementation of Ricoh's Windows driver and its *Smart Organizing
 Monitor*, based on static analysis of Ricoh's official Windows driver and
 utility (notes in [`re/notes/`](re/notes)).
 
+<p align="center">
+  <a href="screenshots/ss-linux.png"><img src="screenshots/ss-linux.png" height="480" alt="ricoh-monitor on Linux: the Status tab showing a Ricoh SP 112SU through a print server, ready, with toner, paper, counter and CUPS queue"></a>
+  &nbsp;
+  <a href="screenshots/ss-android.png"><img src="screenshots/ss-android.png" height="480" alt="The Android app: printer status through a print server, and the Print section with paper size, quality, halftone, scanned text, paper type, copies and toner save"></a>
+</p>
+<p align="center"><em><code>ricoh-monitor</code> on Linux (left) and the Android app (right)</em></p>
+
 ## What you get
 
 | Component | What it does |
