@@ -123,7 +123,7 @@ The utility (`ricoh-monitor`) needs PySide6, with its Qt PDF module
 ```sh
 # Fedora (QtPdf: qt6-qtpdf, a dependency)
 sudo dnf install python3-pyside6 python3-cups
-# Debian 13, Ubuntu 26.04 and newer (PySide6 is split into modules)
+# Debian 13, Ubuntu 24.10 and newer, LMDE 7 (PySide6 is split into modules)
 sudo apt install python3-pyside6.qtwidgets python3-pyside6.qtpdf python3-cups
 # Arch Linux (pyside6's QtPdf needs qt6-webengine, an optional dependency)
 sudo pacman -S --needed pyside6 qt6-webengine python-pycups
@@ -131,8 +131,26 @@ sudo pacman -S --needed pyside6 qt6-webengine python-pycups
 doas apk add py3-pyside6 py3-pycups
 ```
 
-With pip, `pip install PySide6` (the whole of it: PySide6-Essentials alone
-has no QtPdf). Without QtPdf the Print tab still prints photos and text
+Debian 12, Ubuntu 24.04 and Linux Mint 22 (based on Ubuntu 24.04) do not
+package PySide6: install it with pip, with the X11 libraries the Qt in
+pip's PySide6 needs (without `libxcb-cursor0`, ricoh-monitor stops at
+start with "xcb-cursor0 or libxcb-cursor0 is needed to load the Qt xcb
+platform plugin"):
+
+```sh
+sudo apt install python3-pip python3-cups libxcb-cursor0 libxcb-icccm4 \
+  libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxkbcommon-x11-0
+pip install --user --break-system-packages PySide6
+```
+
+`--break-system-packages` lets pip install into your home folder
+(`~/.local`) next to the system's Python, which these releases otherwise
+refuse. Do not use a virtual environment: `ricoh-monitor` runs the
+system's `python3`, and started from the menu it does not see one.
+
+Elsewhere, with pip: `pip install PySide6`, the whole of it
+(PySide6-Essentials alone has no QtPdf), and on X11 the distribution's
+xcb-util-cursor. Without QtPdf the Print tab still prints photos and text
 files, and says which package to install for PDFs.
 
 ```sh

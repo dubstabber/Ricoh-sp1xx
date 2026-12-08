@@ -102,7 +102,10 @@ def qtpdf_package(ids=None, pyside_dir=None):
             pyside_dir = os.path.dirname(os.path.abspath(PySide6.__file__))
         except (ImportError, TypeError):
             pyside_dir = ""
-    if pyside_dir and not pyside_dir.startswith("/usr/"):
+    # sudo pip installs under /usr/local (Debian 12, Ubuntu 24.04 and
+    # Linux Mint 22 do not package PySide6).
+    if pyside_dir and (not pyside_dir.startswith("/usr/")
+                       or pyside_dir.startswith("/usr/local/")):
         return "pip"
     ids = _os_ids() if ids is None else ids
     if ids & {"debian", "ubuntu"}:

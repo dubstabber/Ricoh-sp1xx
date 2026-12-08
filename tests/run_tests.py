@@ -6962,6 +6962,9 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
         self.assertEqual(P.qtpdf_package({"debian"}, "/home/u/venv/lib/"
                                          "python3.13/site-packages/PySide6"),
                          "pip")
+        self.assertEqual(P.qtpdf_package({"ubuntu", "debian"},
+                                         "/usr/local/lib/python3.12/"
+                                         "dist-packages/PySide6"), "pip")
         osr = os.path.join(self.dir, "os-release")
         with open(osr, "w") as f:
             f.write('NAME="Linux Mint"\nID=linuxmint\nID_LIKE="ubuntu '
