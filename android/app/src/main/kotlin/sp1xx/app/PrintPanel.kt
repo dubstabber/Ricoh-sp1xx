@@ -32,6 +32,7 @@ import android.widget.TextView
 import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import kotlin.math.max
 
 /**
  * The "Print" part of the main screen: the document, its format's settings
@@ -45,7 +46,7 @@ class PrintPanel(private val activity: Activity) {
     private var doc: Document? = null
     private var loading = false
     private var loadGen = 0 // a share overtaken by a newer one is dropped
-    private var destroyed = false
+    @Volatile private var destroyed = false
 
     /** What the settings print, worked out on [io] after each change. */
     private class Prepared(
@@ -61,8 +62,9 @@ class PrintPanel(private val activity: Activity) {
     )
 
     private var passwordDialog: AlertDialog? = null
+    private var viewer: PreviewViewer? = null
     private var prepared: Prepared? = null
-    private var prepareGen = 0 // bumped by every change: older results are dropped
+    @Volatile private var prepareGen = 0 // bumped by every change: older results are dropped
     private var quiet = false  // the panel itself is setting controls
 
     private val docText: TextView
@@ -178,7 +180,15 @@ class PrintPanel(private val activity: Activity) {
             maxHeight = dp(320)
             setBackgroundColor(Color.rgb(0x9e, 0x9e, 0x9e)) // a thin frame round the white sheet
             setPadding(dp(1), dp(1), dp(1), dp(1))
-            contentDescription = activity.getString(R.string.preview_first_page)
+            contentDescription = activity.getString(R.string.preview_first_page) + ". " +
+                activity.getString(R.string.tap_preview_larger)
+            isClickable = true
+            isFocusable = true
+            foreground = TypedValue().let { // the ripple of a tap
+                activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
+                activity.getDrawable(it.resourceId)
+            }
+            setOnClickListener { openViewer() }
         }
         previewText = text("", 13f)
         previewBox = LinearLayout(activity).apply {
@@ -368,6 +378,8 @@ class PrintPanel(private val activity: Activity) {
 
     /** The document goes: its work (a bold copy being made) stops, unless a running print reads it. */
     private fun dropDoc() {
+        closeViewer()
+        preview.setImageDrawable(null)
         val d = doc ?: return
         doc = null
         if (d.dir != Session.activeDocDir) d.close()
@@ -521,6 +533,8 @@ class PrintPanel(private val activity: Activity) {
 
     /** Works out the pages and the preview again, after [delayMs] (typing). */
     private fun prepare(delayMs: Long = 0) {
+        closeViewer()
+        preview.isEnabled = false // wait for the settings shown to match the page
         prepareGen++ // results in flight are now stale
         main.removeCallbacks(prepareTask)
         main.removeCallbacks(slowNotice)
@@ -538,28 +552,21 @@ class PrintPanel(private val activity: Activity) {
         val scan = scanText.selectedItemPosition // Scanned text level, 0 = off
         main.postDelayed(slowNotice, 400)
         io.execute {
-            if (gen != prepareGen) return@execute // already changed again (read without a lock: a hint only)
+            if (gen != prepareGen || destroyed) return@execute
             val p = try {
                 val count = d.pageCount(sheet, styles)
                 if (count == 0) throw java.io.IOException(activity.getString(R.string.document_has_no_pages))
                 try {
                     val chosen = PageRanges.parse(range, count, activity)
                     val order = if (reversed) chosen.reversedArray() else chosen
-                    // bold text: Android draws strokes thinner than a pixel a pixel wide, so a
-                    // plain preview would look bolder than the print; at 8x it looks as it prints
-                    val ss = if (d is Document.Pdf && styles.pdfBold > 0) 8 else 1
-                    // Scanned text changes what prints: the page is drawn as it prints (600 dpi,
-                    // photos at full size) and processed natively; else the plain preview
-                    val scanned = if (scan == 0) null else d.open(sheet, styles).use {
-                        it.scanPreview(order[0], sheet, PREVIEW_PX, scan) { destroyed || gen != prepareGen }
+                    val drawn = drawPreview(d, sheet, styles, scan, order[0], PREVIEW_PX) {
+                        destroyed || gen != prepareGen
                     }
-                    val bmp = scanned ?: d.open(sheet, styles, PREVIEW_IMAGE_SIDE).use { it.preview(order[0], sheet, PREVIEW_PX, ss) }
-                    val note = if (scan > 0 && scanned == null) activity.getString(R.string.preview_without_scanned_text) else ""
                     var remarks = d.remarks(sheet, styles)
                     // no text to make bold: a scanned PDF, so point to Scanned text unless it is on
                     if (scan == 0 && d is Document.Pdf && d.noTextToBold(styles))
                         remarks += " " + activity.getString(R.string.try_scanned_text)
-                    Prepared(gen, count, order, reversed, null, remarks, bmp, note, null)
+                    Prepared(gen, count, order, reversed, null, remarks, drawn.bitmap, drawn.note, null)
                 } catch (e: PageRanges.Error) {
                     Prepared(gen, count, null, reversed, e.message, "", null, "", null)
                 }
@@ -600,13 +607,92 @@ class PrintPanel(private val activity: Activity) {
         docText.text = lines.joinToString("\n")
         if (p.preview != null && order != null) {
             preview.setImageBitmap(p.preview) // the old one is left to the GC
+            preview.isEnabled = true
             val label = if (p.count == 1) activity.getString(R.string.preview)
             else activity.getString(R.string.preview_page, order[0] + 1)
-            previewText.text = if (p.previewNote.isEmpty()) label else label + "\n" + p.previewNote
+            previewText.text = listOf(label, p.previewNote, activity.getString(R.string.tap_preview_larger))
+                .filter { it.isNotEmpty() }.joinToString("\n")
             previewBox.visibility = View.VISIBLE
         } else {
             previewBox.visibility = View.GONE
         }
+    }
+
+    /**
+     * Shows the preview larger ([PreviewViewer]): the pages to print, drawn
+     * again at [largeSize] with the settings of the preview. Only for the
+     * preview of the current settings; also while a job prints.
+     */
+    private fun openViewer() {
+        val d = doc ?: return
+        val p = prepared ?: return
+        val order = p.order ?: return
+        val small = p.preview ?: return
+        if (destroyed || loading || p.gen != prepareGen || viewer != null) return
+        // as prepared: any change since would have bumped prepareGen
+        val sheet = Paper.entries[paper.selectedItemPosition]
+        val styles = styles()
+        val scan = scanText.selectedItemPosition
+        val (width, height) = largeSize(sheet)
+        val inOrder = order.size == p.count && !p.reversed
+        val label = { i: Int ->
+            when {
+                p.count == 1 -> activity.getString(R.string.preview)
+                d is Document.Photos -> activity.getString(R.string.preview_photo_of, order[i] + 1, p.count)
+                inOrder -> activity.getString(R.string.preview_page_of, order[i] + 1, p.count)
+                else -> activity.getString(R.string.preview_page_to_print, order[i] + 1, i + 1, order.size)
+            }
+        }
+        val v = PreviewViewer(activity, width, height, order.size, label, small) { i, stop, done ->
+            if (!destroyed) io.execute { // after prepare's work: one thread reads the document
+                if (stop()) return@execute
+                val drawn = try {
+                    drawPreview(d, sheet, styles, scan, order[i], width, stop)
+                } catch (_: CancellationException) {
+                    return@execute // another page, or closed
+                } catch (_: OutOfMemoryError) {
+                    PreviewViewer.Drawn(null, activity.getString(R.string.preview_no_memory))
+                } catch (e: Exception) {
+                    PreviewViewer.Drawn(null, activity.getString(R.string.preview_cannot_draw, e.message ?: e.toString()))
+                }
+                if (stop()) drawn.bitmap?.recycle() // never handed to a view
+                else main.post { if (!destroyed) done(drawn) }
+            }
+        }
+        v.onClosed = { if (viewer === v) viewer = null }
+        viewer = v
+        v.show()
+    }
+
+    /** Closes the larger preview, if it shows; its draw stops. */
+    private fun closeViewer() {
+        val v = viewer ?: return
+        viewer = null
+        v.close()
+    }
+
+    /**
+     * The thumbnail and the enlarged sheet use the same print settings.
+     * Scanned text always processes a full 600-dpi page. For the plain
+     * thumbnail alone we can decode photos at a lower resolution.
+     */
+    private fun drawPreview(d: Document, sheet: Paper, styles: Styles, scan: Int, index: Int, width: Int,
+                            stop: () -> Boolean): PreviewViewer.Drawn {
+        val large = width > PREVIEW_PX
+        val scanned = if (scan == 0) null else d.open(sheet, styles).use {
+            it.scanPreview(index, sheet, width, scan, stop)
+        }
+        val bmp = scanned ?: run {
+            if (stop()) throw CancellationException()
+            val ss = if (d is Document.Pdf && styles.pdfBold > 0) boldSupersample(sheet, width) else 1
+            // Larger bands (about 8 MiB) reduce passes over the PDF in the viewer.
+            val rows = if (large) max(32, (8 shl 20) / (4 * width * ss * ss)) else 32
+            val source = if (large) d.open(sheet, styles) else d.open(sheet, styles, PREVIEW_IMAGE_SIDE)
+            source.use { it.preview(index, sheet, width, ss, rows, stop) }
+        }
+        if (large) bmp.setHasMipMap(true) // smooth small text when zoomed out
+        val note = if (scan > 0 && scanned == null) activity.getString(R.string.preview_without_scanned_text) else ""
+        return PreviewViewer.Drawn(bmp, note)
     }
 
     private fun styles() = Styles(

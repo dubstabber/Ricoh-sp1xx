@@ -38,14 +38,23 @@ API
                                         after each change: page count, order,
                                         range error, remarks, preview + note
   summary_text(doc, prepared), preview_label(prepared)   the texts shown
-  make_preview(doc, paper, styles, index, scan_level, width, stop)
-      -> (QImage, note)
+  make_preview(doc, paper, styles, index, scan_level, width, stop,
+               image_side=PREVIEW_IMAGE_SIDE) -> (QImage, note)
   scan_preview(source, index, paper, width, level, stop) -> QImage | None
+  bold_supersample(paper, width)        how much larger a bold PDF's preview
+                                        is drawn (8 at PREVIEW_PX, 2 at 300 dpi)
+
+  The preview window (previewwindow, opened by a click on the preview):
+  LARGE_DPI, large_size(paper) -> (width, height)   its picture of the sheet
+  make_large(doc, paper, styles, index, scan_level=0, stop=None)
+      -> (QImage, note)                 make_preview at large_size, photos
+                                        decoded at print size
+  page_title(kind, count, order, i)     "Page 2 of 4", "Photo 1 of 3"...
 
 Threads: PrintJob.run, prepare and the previews block (rendering, the
 encoder, CUPS): call them on a worker thread and hand results (and
 progress, called on that thread) to the GUI thread with signals. QImages
-may cross threads. A Document may serve a preview and a job at once.
+may cross threads. A Document may serve the previews and a job at once.
 
 Errors: EncoderError (EncoderMissing), SubmitError, printdoc.DocumentError,
 printdoc.Cancelled (a `stop` callable returned True). str(e) is for the user.
@@ -64,8 +73,9 @@ from PySide6.QtGui import QImage
 from . import cupsq
 from .i18n import _
 from .printdoc import (BOLD_PREVIEW_SUPERSAMPLE, PREVIEW_IMAGE_SIDE,
-                       PREVIEW_PX, Cancelled, DocumentError, SelectedPages,
-                       _check, preview_height, render_preview, sheet_bands)
+                       PREVIEW_PX, PRINT_IMAGE_SIDE, Cancelled, DocumentError,
+                       SelectedPages, _check, preview_height, render_preview,
+                       sheet_bands)
 from .printlayout import (Paper, PageRangeError, describe_pages,
                           page_count_text, page_order, parse_page_ranges,
                           sheet_pixels)
@@ -79,6 +89,7 @@ MEDIA_TYPES = ("PlainAndRecycle", "Plain", "Recycle", "Thin", "Thick1",
                "Thick", "Envelope", "Transparency")
 RESOLUTIONS = (600, 1200)  # 600 x 600 or 1200 x 600 dpi
 MAX_COPIES = 99
+LARGE_DPI = 300  # the preview window's picture: half the print's resolution
 
 
 @dataclass(frozen=True)
@@ -250,23 +261,54 @@ def scan_preview(source, index, paper, width=PREVIEW_PX, level=1, stop=None):
     return img.convertToFormat(QImage.Format_RGB888)
 
 
-def make_preview(doc, paper, styles, index, scan_level=0, width=PREVIEW_PX, stop=None):
-    """(QImage, note) of the first page to print, as Android's panel makes
-    it: with Scanned text the page goes through the encoder at 600 dpi
-    (photos at full size); else, or if that fails ("Preview without
-    Scanned text"), the plain preview; bold PDFs supersampled 8x."""
+def bold_supersample(paper, width):
+    """How much larger a bold PDF's preview `width` pixels wide is drawn
+    (render_preview's `supersample`): the least power of two that draws it
+    at least as finely as the 600-dpi print (width + 1: `width` was
+    rounded, maybe down), at most BOLD_PREVIEW_SUPERSAMPLE: 8 at 480 pixels
+    for every paper, 2 at 300 dpi (as Android's boldSupersample)."""
+    full = int(paper.width_pt / 72 * 600 + 0.5)
+    ss = 1
+    while ss < BOLD_PREVIEW_SUPERSAMPLE and (width + 1) * ss < full:
+        ss *= 2
+    return ss
+
+
+def large_size(paper, dpi=LARGE_DPI):
+    """(width, height) of the preview window's picture of a `paper` sheet:
+    at `dpi`, the height rounded as the preview's (A4: 2480 x 3507)."""
+    width = int(paper.width_pt / 72 * dpi + 0.5)
+    return width, preview_height(paper, width)
+
+
+def make_preview(doc, paper, styles, index, scan_level=0, width=PREVIEW_PX, stop=None,
+                 image_side=PREVIEW_IMAGE_SIDE):
+    """(QImage, note) of page `index` as Android's panel previews it, `width`
+    pixels wide: with Scanned text the page goes through the encoder at 600
+    dpi (photos at full size); else, or if that fails ("Preview without
+    Scanned text"), the plain preview with photos decoded at about
+    `image_side` pixels, bold PDFs supersampled (bold_supersample)."""
     scanned = None
     if scan_level > 0:
         with doc.open(paper, styles) as source:
             scanned = scan_preview(source, index, paper, width, scan_level, stop)
+    _check(stop)
     if scanned is not None:
         return scanned, ""
-    _check(stop)
-    ss = BOLD_PREVIEW_SUPERSAMPLE if doc.kind == "pdf" and styles.pdf_bold > 0 else 1
-    with doc.open(paper, styles, PREVIEW_IMAGE_SIDE) as source:
+    ss = bold_supersample(paper, width) if doc.kind == "pdf" and styles.pdf_bold > 0 else 1
+    with doc.open(paper, styles, image_side) as source:
         img = render_preview(source, index, paper, width, ss)
+    _check(stop)
     note = _("Preview without Scanned text") if scan_level > 0 else ""
     return img, note
+
+
+def make_large(doc, paper, styles, index, scan_level=0, stop=None):
+    """(QImage, note) of page `index` for the preview window: drawn as
+    make_preview draws it, at large_size(paper), photos decoded at print
+    size. `stop()` (polled between bands) -> Cancelled."""
+    return make_preview(doc, paper, styles, index, scan_level, large_size(paper)[0], stop,
+                        PRINT_IMAGE_SIDE)
 
 
 # ---------------------------------------------------------------- preparing
@@ -345,6 +387,21 @@ def preview_label(p):
     label = _("Preview") if p.count == 1 else \
         _("Preview of page %d, the first to print") % (p.order[0] + 1)
     return label if not p.preview_note else label + "\n" + p.preview_note
+
+
+def page_title(kind, count, order, i):
+    """The preview window's name of the `i`-th page to print, `order` being
+    the pages to print (0-based) of a `count`-page document of `kind`."""
+    page = order[i] + 1
+    if kind == "photos":
+        return _("Photo %(photo)d of %(photos)d") % {"photo": page, "photos": count}
+    if count == 1:
+        return _("Preview")
+    # Page ranges are unique and sorted, either forwards or backwards.
+    if len(order) == count and order[0] == 0:
+        return _("Page %(page)d of %(pages)d") % {"page": page, "pages": count}
+    return _("Page %(page)d (%(position)d of %(count)d to print)") % {
+        "page": page, "position": i + 1, "count": len(order)}
 
 
 # ------------------------------------------------------------------- CUPS

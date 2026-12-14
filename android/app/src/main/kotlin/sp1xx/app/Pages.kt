@@ -78,13 +78,54 @@ class Overlap(width: Int, private val rows: Int, private val margin: Int) {
     }
 }
 
+/** The large preview (the preview made larger) is drawn at this resolution: half the print's. */
+const val LARGE_DPI = 300
+
+/** Its longer side at most, in pixels: what every phone's GPU draws as one picture (Legal: about 292 dpi). */
+const val LARGE_MAX_SIDE = 4096
+
+/** A bold PDF's preview is drawn at most this many times larger ([boldSupersample]). */
+const val BOLD_PREVIEW_SUPERSAMPLE = 8
+
 /**
- * A small picture of page [index] as it lands on the sheet, [width] pixels
- * wide. [supersample] (a power of two): drawn that many times larger in
- * bands and averaged down, for lines thinner than a preview pixel (which
- * Android draws a whole pixel wide) to look as they print.
+ * The pixel size {width, height} of the large preview of a sheet of
+ * [paper]: [LARGE_DPI], less if the longer side would be over
+ * [LARGE_MAX_SIDE]; the height rounded as [preview] rounds it.
  */
-fun PageSource.preview(index: Int, paper: Paper, width: Int, supersample: Int = 1): Bitmap {
+fun largeSize(paper: Paper): IntArray {
+    val dpi = min(LARGE_DPI.toDouble(), LARGE_MAX_SIDE * 72.0 / max(paper.widthPt, paper.heightPt))
+    var width = Math.round(paper.widthPt / 72 * dpi).toInt()
+    while (true) {
+        val height = Math.round(width * paper.heightPt / paper.widthPt).toInt()
+        if (max(width, height) <= LARGE_MAX_SIDE || width <= 1) return intArrayOf(width, height)
+        width-- // rounded up past the limit
+    }
+}
+
+/**
+ * The supersample of the preview of a bold PDF [width] pixels wide: the
+ * least power of two that draws it at least as finely as the 600-dpi print
+ * (width + 1: [width] was rounded, maybe down), at most
+ * [BOLD_PREVIEW_SUPERSAMPLE]: 8 at 480 pixels for every paper, 2 at 300 dpi.
+ */
+fun boldSupersample(paper: Paper, width: Int): Int {
+    val print = Math.round(paper.widthPt / 72 * 600)
+    var ss = 1
+    while (ss < BOLD_PREVIEW_SUPERSAMPLE && (width + 1L) * ss < print) ss *= 2
+    return ss
+}
+
+/**
+ * A picture of page [index] as it lands on the sheet (a preview), [width]
+ * pixels wide. [supersample] (a power of two): drawn that many times larger in
+ * bands and averaged down, for lines thinner than a preview pixel (which
+ * Android draws a whole pixel wide) to look as they print, [rows] rows of
+ * the picture per band. [stop] (polled between bands) abandons it with a
+ * [CancellationException].
+ */
+fun PageSource.preview(
+    index: Int, paper: Paper, width: Int, supersample: Int = 1, rows: Int = 32, stop: () -> Boolean = { false },
+): Bitmap {
     val height = Math.round(width * paper.heightPt / paper.widthPt).toInt()
     val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     bmp.eraseColor(Color.WHITE)
@@ -92,15 +133,16 @@ fun PageSource.preview(index: Int, paper: Paper, width: Int, supersample: Int = 
     val sy = (height / paper.heightPt).toFloat()
     try {
         if (supersample <= 1) {
+            if (stop()) throw CancellationException()
             render(index, bmp, 0, sx, sy, paper)
         } else {
-            val rows = 32 // preview rows per band
             val band = Bitmap.createBitmap(width * supersample, rows * supersample, Bitmap.Config.ARGB_8888)
             val overlap = if (overlaps) Overlap(band.width, band.height, Overlap.margin(sy * supersample)) else null
             try {
                 val canvas = Canvas(bmp)
                 var top = 0
                 while (top < height) {
+                    if (stop()) throw CancellationException()
                     if (overlap != null) {
                         overlap.render(this, index, band, top * supersample, sx * supersample, sy * supersample, paper)
                     } else {

@@ -40,8 +40,10 @@ Drawing
       and text are drawn band by band.
   render_sheet(...) -> QImage    the whole sheet (tests, small sizes)
   render_preview(source, index, paper, width=PREVIEW_PX, supersample=1)
-      -> QImage, the page on the sheet about 480 px wide. Use supersample=8
-      for bold PDFs: pdfium draws strokes thinner than a pixel 1 px wide.
+      -> QImage, the page on the sheet `width` px wide (the preview: 480;
+      the preview window: 300 dpi). Supersample bold PDFs (8 at 480 px,
+      printjob.bold_supersample): pdfium draws strokes thinner than a
+      pixel 1 px wide.
 
 Threads: everything here may run on a worker thread (QImage/QPainter/
 QTextLayout/QPdfDocument), with a QGuiApplication alive for the fonts. A
@@ -1394,8 +1396,8 @@ def preview_height(paper, width):
 
 
 def render_preview(source, index, paper, width=PREVIEW_PX, supersample=1):
-    """A small picture of page `index` as it lands on the sheet, `width`
-    pixels wide (RGB888). `supersample` (bold PDFs: 8): drawn larger and
+    """A picture of page `index` as it lands on the sheet, `width` pixels
+    wide (RGB888). `supersample` (bold PDFs: 8 at 480 px): drawn larger and
     averaged down, for lines thinner than a preview pixel (which pdfium
     draws a whole pixel wide) to look as they print."""
     height = preview_height(paper, width)

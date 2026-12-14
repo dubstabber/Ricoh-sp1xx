@@ -5233,6 +5233,26 @@ class _PrintFakeSubmit:
         self.cancelled.append(job_id)
 
 
+def _print_ink(img, step=2):
+    """How dark a picture is: the sum of 255 - lightness of every `step`th
+    pixel of every `step`th row."""
+    return sum(255 - img.pixelColor(x, y).lightness()
+               for y in range(0, img.height(), step) for x in range(0, img.width(), step))
+
+
+def _print_unlike(big, small):
+    """How unlike two pictures of a sheet are: `big` smoothly scaled to the
+    size of `small`, the mean difference of their lightness (0..255)."""
+    from PySide6.QtCore import Qt
+    a = big.scaled(small.width(), small.height(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    n = total = 0
+    for y in range(0, small.height(), 3):
+        for x in range(0, small.width(), 3):
+            total += abs(a.pixelColor(x, y).lightness() - small.pixelColor(x, y).lightness())
+            n += 1
+    return total / n
+
+
 def _print_stream_dots(stream):
     """(job fields, pages, [_Dots]) of a decoded stream."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -6167,6 +6187,82 @@ class PrintJobs(unittest.TestCase):
                 J.CupsSubmitter().submit("Q", "/tmp/x.prn", "Doc")
         self.assertEqual(str(e.exception), "CUPS did not take the job: cupsd down")
 
+    def test_large_preview(self):
+        # The preview window's picture: the sheet at 300 dpi, drawn as the
+        # preview is, with the same settings (printjob.make_large).
+        D, J, L = self.D, self.J, self.L
+        A4, A6 = L.Paper.A4, L.Paper.A6
+        self.assertEqual(J.LARGE_DPI, 300)
+        self.assertEqual(J.large_size(A4), (2480, 3507))  # height rounded as the preview's
+        self.assertEqual(J.large_size(A6), (1240, 1748))
+        # Bold PDFs are drawn as finely as they print: the 480-pixel preview
+        # as before (8x), the large picture 2x, a 600-dpi one as it is.
+        for paper in L.Paper:
+            w = J.large_size(paper)[0]
+            self.assertEqual(J.bold_supersample(paper, D.PREVIEW_PX), 8, paper)
+            self.assertEqual(J.bold_supersample(paper, w), 2, paper)
+            self.assertEqual(J.bold_supersample(paper, L.sheet_pixels(paper, 600)[0]), 1, paper)
+            self.assertEqual(J.bold_supersample(paper, 2 * w + 2), 1, paper)
+            self.assertEqual(J.bold_supersample(paper, 100), 8, paper)  # at most
+        # Text: the same page as the preview, larger.
+        text = D.from_text("first page\n" + "line\n" * 10 + "\fsecond page", "notes")
+        big, note = J.make_large(text, A4, D.Styles(), 0)
+        small, _ = J.make_preview(text, A4, D.Styles(), 0)
+        self.assertEqual((big.width(), big.height(), note), (2480, 3507, ""))
+        self.assertLess(_print_unlike(big, small), 4)
+        with self.assertRaises(D.Cancelled):
+            J.make_large(text, A4, D.Styles(), 0, stop=lambda: True)
+        # Photos: decoded at the print's size, not the preview's.
+        png = os.path.join(self.tmp.name, "large.png")
+        _print_two_colours(60, 40).save(png)
+        photo = D.load([png])
+        with mock.patch.object(photo, "open", wraps=photo.open) as opened:
+            img, _ = J.make_large(photo, A6, D.Styles(), 0)
+            J.make_preview(photo, A6, D.Styles(), 0)
+        self.assertEqual((img.width(), img.height()), (1240, 1748))
+        self.assertEqual([c.args[2] for c in opened.call_args_list],
+                         [D.PRINT_IMAGE_SIDE, D.PREVIEW_IMAGE_SIDE])
+        self.assertLess(_print_unlike(img, J.make_preview(photo, A6, D.Styles(), 0)[0]), 4)
+        if not D.HAVE_PDF:
+            return
+        # A PDF page, Auto-fitted on A4 as in the preview.
+        doc = D.load([self.pdf])
+        big, note = J.make_large(doc, A4, D.Styles(), 2)
+        small, _ = J.make_preview(doc, A4, D.Styles(), 2)
+        self.assertEqual((big.width(), big.height(), note), (2480, 3507, ""))
+        self.assertLess(_print_unlike(big, small), 4)
+        self.assertGreater(_print_unlike(J.make_large(doc, A4, D.Styles(), 0)[0], small), 6)
+        # Bold text: supersampled 2x (the preview 8x); the bold copy is not
+        # what is tested here, so the original is drawn.
+        with mock.patch.object(doc, "_bold", return_value=None), \
+                mock.patch.object(J, "render_preview", wraps=J.render_preview) as drawn:
+            J.make_large(doc, A6, D.Styles(pdf_bold=2), 0)
+            J.make_preview(doc, A6, D.Styles(pdf_bold=2), 0)
+        self.assertEqual([(c.args[3], c.args[4]) for c in drawn.call_args_list],
+                         [(1240, 2), (480, 8)])
+        # Scanned text: through the encoder at 600 dpi, darker; without the
+        # encoder the plain picture, and the note says so.
+        grey = D.load([self.grey])
+        plain, _ = J.make_large(grey, A6, D.Styles(), 0)
+        dark, note = J.make_large(grey, A6, D.Styles(), 0, scan_level=2)
+        self.assertEqual((dark.width(), dark.height(), note), (1240, 1748, ""))
+        self.assertGreater(_print_ink(dark, 3), _print_ink(plain, 3) * 1.2)
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": "/nonexistent/encoder"}):
+            img, note = J.make_large(grey, A6, D.Styles(), 0, scan_level=2)
+        self.assertEqual((img.width(), img.height(), note),
+                         (1240, 1748, "Preview without Scanned text"))
+        with self.assertRaises(D.Cancelled):
+            J.make_large(grey, A6, D.Styles(), 0, scan_level=2, stop=lambda: True)
+
+    def test_page_titles(self):
+        J = self.J
+        self.assertEqual(J.page_title("pdf", 4, [0, 1, 2, 3], 1), "Page 2 of 4")
+        self.assertEqual(J.page_title("text", 4, [2, 1], 0), "Page 3 (1 of 2 to print)")
+        self.assertEqual(J.page_title("pdf", 4, [3, 2, 1, 0], 3), "Page 1 (4 of 4 to print)")
+        self.assertEqual(J.page_title("pdf", 4, [1], 0), "Page 2 (1 of 1 to print)")
+        self.assertEqual(J.page_title("photos", 3, [0, 1, 2], 2), "Photo 3 of 3")
+        self.assertEqual(J.page_title("pdf", 1, [0], 0), "Preview")
+
     def test_prepare(self):
         self.need_pdf()
         J, L, D = self.J, self.L, self.D
@@ -6216,6 +6312,10 @@ def _print_panel_module():
         sys.path.pop(0)
 
 
+#: The line under the preview that says it opens larger.
+CLICK = "\nClick the preview to see it larger"
+
+
 def _print_slow_encoder(path):
     """An encoder that reads nothing: a job stays at its first page."""
     with open(path, "w") as f:
@@ -6226,6 +6326,37 @@ def _print_slow_encoder(path):
 def _print_text_file(path):
     with open(path, "w") as f:
         f.write("first page\n" + "line\n" * 10 + "\fsecond page\n")
+
+
+def _print_preview_module():
+    _print_modules()  # QApplication, offscreen
+    sys.path.insert(0, os.path.join(ROOT, "gui"))
+    try:
+        from ricoh_monitor import previewwindow
+        return previewwindow
+    finally:
+        sys.path.pop(0)
+
+
+def _print_mouse(qapp, widget, kind, pos, buttons=None):
+    """Sends a left-button mouse event ("press", "move", "release",
+    "double") at `pos` (x, y) to `widget`."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    types = {"press": QEvent.MouseButtonPress, "move": QEvent.MouseMove,
+             "release": QEvent.MouseButtonRelease, "double": QEvent.MouseButtonDblClick}
+    at = QPointF(*pos)
+    button = Qt.NoButton if kind == "move" else Qt.LeftButton
+    if buttons is None:
+        buttons = Qt.NoButton if kind == "release" else Qt.LeftButton
+    qapp.sendEvent(widget, QMouseEvent(types[kind], at, widget.mapToGlobal(at), button,
+                                       buttons, Qt.NoModifier))
+
+
+def _print_key(qapp, widget, key, modifiers=None):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    qapp.sendEvent(widget, QKeyEvent(QEvent.KeyPress, key, modifiers or Qt.NoModifier))
 
 
 class _PrintTabHelpers:
@@ -6349,7 +6480,7 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
                              [True, True, True, False, False, True])
             self.assertEqual(p.doc_text.text(), "Ready: four.pdf (4 pages)")
             self.assertEqual(p.preview_text.text(),
-                             "Preview of page 1, the first to print")
+                             "Preview of page 1, the first to print" + CLICK)
             self.assertEqual((r.order, p.preview.img.width()),
                              ([0, 1, 2, 3], 480))
             self.assertTrue(p.print_btn.isEnabled())
@@ -6365,7 +6496,7 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
         self.open(self.photos[0], self.text)  # decided by the first file
         self.assertEqual(p.doc_text.text(), "Ready: photo1.png (1 page)\n"
                          "1 item is not a photo and will be skipped.")
-        self.assertEqual(p.preview_text.text(), "Preview")
+        self.assertEqual(p.preview_text.text(), "Preview" + CLICK)
         r = self.open(self.text)
         self.assertEqual(p.format_box.title(), "Text settings")
         self.assertEqual(self.rows(p.pages_edit, p.text_font, p.text_size,
@@ -6467,7 +6598,7 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
         self.assertFalse(p.print_btn.isEnabled())  # until prepared again
         self.ready(p)
         self.assertEqual(p.preview_text.text(),
-                         "Preview of page 2, the first to print")
+                         "Preview of page 2, the first to print" + CLICK)
         # A result overtaken by a newer change is dropped.
         real = P.printjob.prepare
         calls, gate = [], threading.Event()
@@ -6498,11 +6629,11 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
             self.ready(p)
         self.assertEqual(p.preview_text.text(),
                          "Preview of page 2, the first to print\n"
-                         "Preview without Scanned text")
+                         "Preview without Scanned text" + CLICK)
         p.scan_text.setCurrentIndex(1)
         self.ready(p)
         self.assertEqual(p.preview_text.text(),
-                         "Preview of page 2, the first to print")
+                         "Preview of page 2, the first to print" + CLICK)
         # Bold text on a PDF of bars: a note says why nothing gets bolder
         # (or why the bold copy failed); it still prints.
         p.scan_text.setCurrentIndex(0)
@@ -6542,7 +6673,7 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
         self.assertEqual(p.doc_text.text(), "Ready: four.pdf (4 pages)\n"
                          "Printing pages 2–3, last page first.")
         self.assertEqual(p.preview_text.text(),
-                         "Preview of page 3, the first to print")
+                         "Preview of page 3, the first to print" + CLICK)
         self.assertTrue(p.print_btn.isEnabled())
 
     def test_print_gives_the_stream_of_the_settings(self):
@@ -6837,6 +6968,9 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
         self.assertEqual(p.doc_text.text(),
                          "“invoice.pdf” is protected by a password.")
         self.assertFalse(p.print_btn.isEnabled())
+        self.assertIsNone(p.preview.img)
+        p.show_larger()
+        self.assertIsNone(p.viewer)
         dlg.open_btn.click()  # nothing typed
         self.wait_for(lambda: dlg.open_btn.isEnabled(), p)
         self.assertEqual(dlg.status.text(), "Enter the password.")
@@ -6871,6 +7005,25 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
         self.assertIsNone(p.password_dialog)
         self.assertEqual(p.doc_text.text(), "Ready: invoice.pdf (3 pages)")
         self.assertEqual(p.doc.password, "user-r4")
+        # Inspect the unlocked document, including another page, without
+        # asking for a second password, changing the range or queuing a job.
+        opened = p.doc
+        w = self.larger()
+        self.assertEqual(w.view.image.width(), 2480)
+        self.assertLess(_print_unlike(w.view.image, p.preview.img), 4)
+        w.in_btn.click()
+        zoom = w.view.zoom.scale
+        w.next_btn.click()
+        self.wait_for(lambda: not w.drawing(), p)
+        self.assertEqual(w.page_label.text(), "Page 2 of 3")
+        self.assertEqual(w.view.zoom.scale, zoom)
+        self.assertGreater(_print_ink(w.view.image, 8), 0)
+        w.close_btn.click()
+        self.assertIsNone(p.viewer)
+        self.assertIsNone(p.password_dialog)
+        self.assertIs(p.doc, opened)
+        self.assertEqual(p.pages_edit.text(), "")
+        self.assertEqual(self.fake.jobs, [])
         p.pages_edit.setText("1")
         self.ready(p)
         self.printed(p)
@@ -6992,6 +7145,562 @@ class PrintTab(_PrintTabHelpers, unittest.TestCase):
                              "python3-pyside6.qtpdf.")
             self.open(self.photos[0], panel=p)
             self.assertTrue(p.print_btn.isEnabled())
+
+    # ------------------------------------------------------ the preview window
+
+    def click(self, widget, to=None):
+        """A left click in the middle of `widget` (released at `to`)."""
+        at = (widget.width() / 2, widget.height() / 2)
+        _print_mouse(self.qapp, widget, "press", at)
+        _print_mouse(self.qapp, widget, "release", to or at)
+
+    def larger(self, panel=None):
+        """Clicks the preview: the preview window, once it drew its page."""
+        p = panel or self.panel
+        self.click(p.preview)
+        w = p.viewer
+        self.assertIsNotNone(w)
+        self.wait_for(lambda: not w.drawing(), p)
+        return w
+
+    def drawn_pages(self):
+        """The pages drawn large (make_large's indexes), from now on."""
+        made, real = [], self.P.printjob.make_large
+
+        def make_large(doc, paper, styles, index, *a, **kw):
+            made.append(index)
+            return real(doc, paper, styles, index, *a, **kw)
+        patch = mock.patch.object(self.P.printjob, "make_large", make_large)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return made
+
+    def key(self, w, key, modifiers=None):
+        """A key on the window's view; then its page drawn."""
+        _print_key(self.qapp, w.view, key, modifiers)
+        self.wait_for(lambda: not w.drawing(), self.panel)
+
+    def test_preview_window(self):
+        self.need_pdf()
+        from PySide6.QtCore import Qt
+        p = self.panel
+        made = self.drawn_pages()
+        self.open(self.pdf)
+        self.assertEqual(p.preview.toolTip(), "Click the preview to see it larger")
+        self.assertEqual(p.preview.cursor().shape(), Qt.PointingHandCursor)
+        self.assertEqual(p.preview.focusPolicy(), Qt.StrongFocus)
+        # Not when the mouse moved away (a drag).
+        self.click(p.preview, (0, 0))
+        self.assertIsNone(p.viewer)
+        # A click opens it on the first page to print: the preview at once,
+        # scaled up, then the page drawn at 300 dpi in the same place.
+        self.click(p.preview)
+        w = p.viewer
+        self.assertTrue(w.isVisible())
+        self.assertEqual(w.windowModality(), Qt.WindowModal)
+        self.assertEqual(w.windowTitle(), "Preview: four.pdf")
+        self.assertEqual(w.view.accessibleName(), "Page as it prints, enlarged")
+        self.assertEqual(w.in_btn.accessibleName(), "Zoom in")
+        self.assertEqual(w.prev_btn.accessibleName(), "Previous page")
+        self.assertEqual(w.view.image.width(), 480)
+        self.assertTrue(w.drawing())
+        self.assertTrue(w.busy_text.isVisibleTo(w))
+        self.assertEqual(w.busy_text.text(), "Drawing the page…")
+        z = w.view.zoom
+        zoom = (z.scale, z.x, z.y)
+        self.wait_for(lambda: not w.drawing(), p)
+        self.assertEqual((w.view.image.width(), w.view.image.height()), (2480, 3507))
+        self.assertEqual((z.scale, z.x, z.y), zoom)
+        self.assertFalse(w.busy_text.isVisibleTo(w))
+        self.assertEqual((w.page_label.text(), w.note.text(), made), ("Page 1 of 4", "", [0]))
+        self.assertEqual([b.isVisibleTo(w) for b in (w.prev_btn, w.page_label, w.next_btn)],
+                         [True, True, True])
+        self.assertEqual([b.isEnabled() for b in (w.prev_btn, w.next_btn, w.in_btn,
+                                                  w.out_btn, w.fit_btn)],
+                         [False, True, True, False, False])
+        # Zoomed in, the next page: a white sheet until it is drawn, at the
+        # same zoom and place.
+        w.in_btn.click()
+        w.in_btn.click()
+        self.assertAlmostEqual(z.scale, zoom[0] * 1.25 ** 2)
+        self.assertEqual([b.isEnabled() for b in (w.out_btn, w.fit_btn)], [True, True])
+        zoom = (z.scale, z.x, z.y)
+        w.next_btn.click()
+        self.assertEqual(w.page_label.text(), "Page 2 of 4")
+        self.assertIsNone(w.view.image)
+        self.wait_for(lambda: not w.drawing(), p)
+        self.assertEqual(w.view.image.width(), 2480)
+        self.assertEqual((z.scale, z.x, z.y, made), zoom + ([0, 1],))
+        self.assertTrue(w.prev_btn.isEnabled())
+        # Keys: End, Home (the preview again at once), PgDn, 0, +, Ctrl+-,
+        # Right at fit.
+        self.key(w, Qt.Key_End)
+        self.assertEqual((w.page_label.text(), w.next_btn.isEnabled()), ("Page 4 of 4", False))
+        _print_key(self.qapp, w.view, Qt.Key_Home)
+        self.assertEqual((w.page_label.text(), w.view.image.width()), ("Page 1 of 4", 480))
+        self.wait_for(lambda: not w.drawing(), p)
+        self.key(w, Qt.Key_PageDown)
+        self.assertEqual(w.page_label.text(), "Page 2 of 4")
+        self.key(w, Qt.Key_0)
+        self.assertTrue(z.at_fit())
+        fit = z.scale
+        self.key(w, Qt.Key_Plus)
+        self.assertAlmostEqual(z.scale, fit * 1.25)
+        self.key(w, Qt.Key_Minus, Qt.ControlModifier)
+        self.assertTrue(z.at_fit())
+        self.key(w, Qt.Key_Right)
+        self.assertEqual(w.page_label.text(), "Page 3 of 4")
+        self.assertEqual(made, [0, 1, 3, 0, 1, 2])
+        # Esc closes it; the settings and Print are as they were.
+        _print_key(self.qapp, w.view, Qt.Key_Escape)
+        self.assertIsNone(p.viewer)
+        self.assertFalse(w.isVisible())
+        self.assertTrue(p.print_btn.isEnabled())
+        self.assertIsNotNone(p.prefs.value("print/previewGeometry"))
+        # Enter on the preview opens it too.
+        _print_key(self.qapp, p.preview, Qt.Key_Return)
+        w = p.viewer
+        self.assertIsNotNone(w)
+        self.wait_for(lambda: not w.drawing(), p)
+        w.close_btn.click()
+        self.assertIsNone(p.viewer)
+
+    def test_preview_window_pages_to_print(self):
+        self.need_pdf()
+        from PySide6.QtCore import Qt
+        p = self.panel
+        made = self.drawn_pages()
+        self.open(self.pdf)
+        p.pages_edit.setText("2-3")
+        p.reverse.setChecked(True)
+        self.ready(p)
+        # In print order: the range, last page first.
+        w = self.larger()
+        self.assertEqual((w.page_label.text(), made), ("Page 3 (1 of 2 to print)", [2]))
+        self.key(w, Qt.Key_PageDown)
+        self.assertEqual((w.page_label.text(), made), ("Page 2 (2 of 2 to print)", [2, 1]))
+        self.key(w, Qt.Key_PageDown)  # the last already
+        self.assertEqual((w.page_label.text(), made), ("Page 2 (2 of 2 to print)", [2, 1]))
+        self.key(w, Qt.Key_Left)
+        self.assertEqual(w.page_label.text(), "Page 3 (1 of 2 to print)")
+        # Zoomed in, the arrows move the page instead.
+        w.view.zoom_by(4)
+        x = w.view.zoom.x
+        self.key(w, Qt.Key_Left)
+        self.assertEqual(w.page_label.text(), "Page 3 (1 of 2 to print)")
+        self.assertGreater(w.view.zoom.x, x)
+        w.close_btn.click()
+        # One page to print: no Previous and Next; its name stays.
+        p.pages_edit.setText("4")
+        self.ready(p)
+        w = self.larger()
+        self.assertEqual(w.page_label.text(), "Page 4 (1 of 1 to print)")
+        self.assertEqual([b.isVisibleTo(w) for b in (w.prev_btn, w.page_label, w.next_btn)],
+                         [False, True, False])
+        self.key(w, Qt.Key_PageDown)
+        self.assertEqual(made[-2:], [2, 3])
+        w.reject()
+        # Photos: every one, by its number, on the paper chosen.
+        p.paper_box.setCurrentIndex(6)  # A6
+        self.open(*self.photos)
+        w = self.larger()
+        self.assertEqual(w.page_label.text(), "Photo 1 of 2")
+        self.assertEqual((w.view.image.width(), w.view.image.height()), (1240, 1748))
+        w.next_btn.click()
+        self.wait_for(lambda: not w.drawing(), p)
+        self.assertEqual(w.page_label.text(), "Photo 2 of 2")
+        w.reject()
+        # A one-page document: the window's title says it all.
+        self.open(self.photos[0])
+        w = self.larger()
+        self.assertEqual(w.windowTitle(), "Preview: photo1.png")
+        self.assertEqual([b.isVisibleTo(w) for b in (w.prev_btn, w.page_label, w.next_btn)],
+                         [False, False, False])
+
+    def test_preview_skips_superseded_pages(self):
+        self.need_pdf()
+        p = self.panel
+        self.open(self.pdf)
+        requests = []
+
+        # Hold the first draw open and deliver it late, after skipping
+        # ahead. There should only ever be one large image in flight.
+        def defer(work, done, fail):
+            requests.append((work, done))
+
+        with mock.patch.object(self.P, "_submit", defer):
+            self.click(p.preview)
+            w = p.viewer
+            work, done = requests.pop()
+            first = work()
+            for _ in range(3):
+                w.next_btn.click()
+            self.assertEqual(w.index, 3)
+            self.assertEqual(requests, [])
+            done(first)
+            self.assertTrue(w.drawing())
+            self.assertIsNone(w.view.image)
+            self.assertEqual(len(requests), 1)
+            work, done = requests.pop()
+            with mock.patch.object(self.J, "make_large", wraps=self.J.make_large) as render:
+                done(work())
+                self.assertEqual(render.call_args.args[3], 3)
+            self.assertFalse(w.drawing())
+            self.assertEqual(w.view.image.width(), 2480)
+            w.reject()
+            self.assertFalse(p._uses)
+
+    def test_preview_window_closes(self):
+        D, P = self.D, self.P
+        p = self.panel
+        self.open(self.text)
+        # Not on a preview that a change made stale, nor without a preview.
+        p.text_size.setCurrentIndex(0)
+        self.click(p.preview)
+        self.assertIsNone(p.viewer)
+        self.ready(p)
+        p.pages_edit.setText("9")
+        self.ready(p)
+        self.click(p.preview)
+        self.assertIsNone(p.viewer)
+        p.pages_edit.setText("")
+        self.ready(p)
+        # A change closes it, and its draw stops.
+        gate, began, stops = threading.Event(), threading.Event(), []
+        self.addCleanup(gate.set)
+        real = P.printjob.make_large
+
+        def held(doc, paper, styles, index, scan_level=0, stop=None):
+            began.set()
+            gate.wait(10)
+            stops.append(stop())
+            return real(doc, paper, styles, index, scan_level, stop)
+        with mock.patch.object(P.printjob, "make_large", held):
+            self.click(p.preview)
+            w = p.viewer
+            self.assertTrue(w.drawing())
+            self.wait_for(began.is_set, p)
+            p.prepare()
+            self.assertIsNone(p.viewer)
+            self.assertFalse(w.isVisible())
+            gate.set()
+            self.settle()
+        self.assertEqual(stops, [True])
+        self.ready(p)
+        # So does a new document.
+        w = self.larger()
+        self.assertTrue(p.open_paths([self.text]))
+        self.assertIsNone(p.viewer)
+        self.assertFalse(w.isVisible())
+        self.ready(p)
+        # It opens while a job prints, and leaves the job alone.
+        slow = os.path.join(self.dir, "slow-encoder")
+        _print_slow_encoder(slow)
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": slow}):
+            p.print_btn.click()
+            self.wait_for(lambda: p.message.text() == "Preparing page 1 of 2…", p)
+            w = self.larger()
+            self.assertEqual(w.view.image.width(), 2480)
+            w.reject()
+            self.assertTrue(p.printing())
+            p.cancel_btn.click()
+            self.wait_for(lambda: p.job is None, p)
+        self.assertEqual(p.message.text(), "Cancelled.")
+        # What cannot be drawn: the note says why, what is shown stays.
+        with mock.patch.object(P.printjob, "make_large", side_effect=MemoryError):
+            w = self.larger()
+        self.assertEqual(w.note.text(), "This page cannot be shown larger: not enough memory.")
+        self.assertEqual(w.view.image.width(), 480)
+        with mock.patch.object(P.printjob, "make_large",
+                               side_effect=D.DocumentError("the page is broken")):
+            w.next_btn.click()
+            self.wait_for(lambda: not w.drawing(), p)
+        self.assertEqual(w.note.text(), "Cannot draw this page: the page is broken")
+        self.assertIsNone(w.view.image)
+        w.reject()
+        # Scanned text without the encoder: the plain picture, and why.
+        with mock.patch.dict(os.environ, {"RICOH_SP1XX_ENCODE": "/nonexistent/encoder"}):
+            p.scan_text.setCurrentIndex(1)
+            self.ready(p)
+            w = self.larger()
+        self.assertEqual((w.note.text(), w.view.image.width()),
+                         ("Preview without Scanned text", 2480))
+        w.reject()
+        # Quitting closes it, and its draw stops.
+        gate.clear()
+        began.clear()
+        del stops[:]
+        with mock.patch.object(P.printjob, "make_large", held):
+            self.click(p.preview)
+            w = p.viewer
+            self.wait_for(began.is_set, p)
+            p.shutdown(wait=False)
+            self.assertIsNone(p.viewer)
+            self.assertFalse(w.isVisible())
+            gate.set()
+            self.settle()
+        self.assertEqual(stops, [True])
+
+
+class PrintZoom(unittest.TestCase):
+    """The preview window's zoom: previewwindow.ZoomState's math and
+    ZoomView's wheel, drag, double-click and drawing (offscreen Qt)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.qapp = _print_modules()[0]
+        cls.W = _print_preview_module()
+
+    def assertStays(self, z, point, at):  # noqa: N802 - unittest naming
+        x, y = z.to_view(*point)
+        self.assertAlmostEqual(x, at[0], places=6)
+        self.assertAlmostEqual(y, at[1], places=6)
+
+    def test_touchscreen_pinch(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QWidget
+        try:
+            from PySide6.QtTest import QTest
+        except ImportError:
+            self.skipTest("PySide6.QtTest not installed")
+        # Like the preview window, with the view offset from the screen origin.
+        parent = QWidget()
+        self.addCleanup(parent.deleteLater)
+        parent.resize(640, 780)
+        v = self.W.ZoomView((2480, 3507), parent)
+        v.setGeometry(80, 60, 500, 700)
+        parent.show()
+        self.qapp.processEvents()
+        z = v.zoom
+        point = z.to_content(250, 349)
+        dev = QTest.createTouchDevice()
+        seq = QTest.touchEvent(v, dev, False)
+        seq.press(0, QPoint(190, 349), v).press(1, QPoint(310, 349), v).commit()
+        for span in range(80, 201, 20):
+            x = 250 + (span - 80) // 4
+            a, b = QPoint(x - span, 349), QPoint(x + span, 349)
+            seq.move(0, a, v).move(1, b, v).commit()
+            self.qapp.processEvents()
+        self.assertGreater(z.scale, 1.5 * z.fit_scale())
+        self.assertStays(z, point, (280, 349))
+        end = z.scale
+        seq.release(0, a, v).release(1, b, v).commit()
+        self.qapp.processEvents()
+        self.assertAlmostEqual(z.scale, end)
+        self.assertStays(z, point, (280, 349))
+
+    def test_fit_and_limits(self):
+        Z = self.W.ZoomState
+        z = Z((2480, 3507), (516, 716))  # A4 at 300 dpi
+        fit = min(500 / 2480, 700 / 3507)  # 8 pixels round it
+        self.assertAlmostEqual(z.scale, fit)
+        self.assertTrue(z.at_fit())
+        self.assertAlmostEqual(z.y, 8)
+        self.assertAlmostEqual(z.x, (516 - 2480 * fit) / 2)  # centred
+        self.assertEqual((z.min_scale(), z.max_scale()), (fit, 2.0))
+        z.zoom_by(0.5, 200, 300)  # never smaller than fit
+        self.assertEqual(z.scale, fit)
+        self.assertTrue(z.at_fit())
+        z.zoom_by(1000, 200, 300)  # until 1 pixel of the picture is 2 of the screen
+        self.assertEqual(z.scale, 2.0)
+        self.assertFalse(z.at_fit())
+        self.assertEqual(Z((2480, 3507), (516, 716), most=1.0).max_scale(), 1.0)  # HiDPI 2x
+        small = Z((100, 50), (516, 516))  # or 4 x fit, whichever is more
+        self.assertEqual((small.scale, small.max_scale()), (5.0, 20.0))
+
+    def test_zoom_about_a_point(self):
+        z = self.W.ZoomState((2480, 3507), (516, 716))
+        for factor, at in ((2.0, (300, 400)), (1.7, (100, 600)), (1.5, (480, 30)),
+                           (0.8, (258, 358))):
+            point = z.to_content(*at)
+            z.zoom_by(factor, *at)
+            self.assertStays(z, point, at)
+        z.zoom_to(1.0, 258, 358)
+        self.assertEqual(z.scale, 1.0)
+
+    def test_clamp(self):
+        z = self.W.ZoomState((2480, 3507), (516, 716))
+        x, y = z.x, z.y
+        z.pan_by(50, 50)  # at fit it does not move
+        self.assertEqual((z.x, z.y), (x, y))
+        z.zoom_to(1.0, 258, 358)
+        z.pan_by(10 ** 6, 10 ** 6)  # no gap opens at the left or the top
+        self.assertEqual((z.x, z.y), (0, 0))
+        z.pan_by(-10 ** 6, -10 ** 6)  # nor at the right or the bottom
+        self.assertEqual((z.x, z.y), (516 - 2480, 716 - 3507))
+        z.pan_by(30, 40)
+        self.assertEqual((z.x, z.y), (516 - 2480 + 30, 716 - 3507 + 40))
+        # narrower than the view: centred that way, moved the other
+        wide = self.W.ZoomState((2480, 3507), (2000, 716))
+        wide.zoom_to(0.5, 1000, 358)
+        self.assertEqual(wide.x, (2000 - 1240) / 2)
+        y = wide.y
+        wide.pan_by(100, -20)
+        self.assertEqual((wide.x, wide.y), ((2000 - 1240) / 2, y - 20))
+
+    def test_double_click_and_resize(self):
+        z = self.W.ZoomState((2480, 3507), (516, 716))
+        fit = z.scale
+        point = z.to_content(200, 300)
+        self.assertEqual(z.double_click_scale(), 2.5 * fit)
+        z.double_click(200, 300)
+        self.assertAlmostEqual(z.scale, 2.5 * fit)
+        self.assertStays(z, point, (200, 300))
+        self.assertEqual(z.double_click_scale(), fit)
+        z.double_click(10, 10)  # and back
+        self.assertEqual(z.scale, fit)
+        self.assertTrue(z.at_fit())
+        # resized at fit: fit again
+        z.resize(800, 600)
+        self.assertAlmostEqual(z.scale, min(784 / 2480, 584 / 3507))
+        self.assertTrue(z.at_fit())
+        self.assertAlmostEqual(z.y, 8)
+        # resized zoomed in: the scale and the point at the centre stay
+        z.zoom_to(0.5, 400, 300)
+        centre = z.to_content(400, 300)
+        z.resize(1000, 900)
+        self.assertEqual(z.scale, 0.5)
+        self.assertStays(z, centre, (500, 450))
+        self.assertFalse(z.at_fit())
+        z.resize(3000, 4000)  # 0.5 is now less than fit: fit
+        self.assertAlmostEqual(z.scale, min(2984 / 2480, 3984 / 3507))
+        self.assertTrue(z.at_fit())
+        # the device's limit changes (another screen): kept within it
+        z.zoom_to(10, 1500, 2000)
+        z.set_most(4.0)
+        self.assertEqual(z.scale, 4 * z.fit_scale())
+
+    def test_view(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QColor, QImage, QNativeGestureEvent, QPointingDevice, QWheelEvent
+        v = self.W.ZoomView((2480, 3507))
+        self.addCleanup(v.deleteLater)
+        v.resize(516, 716)
+        v.show()
+        self.qapp.processEvents()
+        z = v.zoom
+        fit = z.scale
+        self.assertAlmostEqual(fit, min(500 / 2480, 700 / 3507))
+        self.assertEqual(v.cursor().shape(), Qt.ArrowCursor)
+        # The preview (480 pixels wide) fills the same sheet, framed, on a
+        # dark backdrop; a white sheet while there is no picture.
+        small = QImage(480, 679, QImage.Format_RGB888)
+        small.fill(QColor(200, 0, 0))
+        v.set_image(small)
+        shot = v.grab().toImage()
+        sheet, w, h = v.sheet_rect()
+        left, top = round(sheet.left()), round(sheet.top())
+        self.assertEqual(shot.pixelColor(2, 2), QColor(0x30, 0x30, 0x30))
+        self.assertEqual(shot.pixelColor(258, 358), QColor(200, 0, 0))
+        self.assertEqual(shot.pixelColor(left - 1, 358), QColor(0x9e, 0x9e, 0x9e))
+        self.assertEqual(shot.pixelColor(258, top - 1), QColor(0x9e, 0x9e, 0x9e))
+        v.set_image(None)
+        self.assertEqual(v.grab().toImage().pixelColor(258, 358), QColor(255, 255, 255))
+        # The large picture, smaller on screen than its pixels, is smoothed:
+        # 1-pixel black and white columns look grey, not striped.
+        big = QImage(2480, 3507, QImage.Format_RGB32)
+        big.fill(QColor(255, 255, 255))
+        for x in range(0, 2480, 2):
+            for y in (1000, 1001, 1002):
+                big.setPixelColor(x, y, QColor(0, 0, 0))
+        from PySide6.QtGui import QPainter
+        p = QPainter(big)
+        for x in range(0, 2480, 2):
+            p.fillRect(x, 1200, 1, 1200, QColor(0, 0, 0))
+        p.end()
+        v.set_image(big)
+        grey = v.grab().toImage().pixelColor(*map(round, z.to_view(1240, 1800)))
+        self.assertTrue(90 < grey.lightness() < 170, grey.lightness())
+        # A mouse wheel zooms about the cursor (3 notches double it).
+        point = z.to_content(300, 400)
+        self.qapp.sendEvent(v, QWheelEvent(QPointF(300, 400), QPointF(300, 400), QPoint(0, 0),
+                                           QPoint(0, 360), Qt.NoButton, Qt.NoModifier,
+                                           Qt.NoScrollPhase, False))
+        self.assertAlmostEqual(z.scale, 2 * fit)
+        self.assertStays(z, point, (300, 400))
+        self.assertEqual(v.cursor().shape(), Qt.OpenHandCursor)
+        # zooming on: the smooth copy is made again once it stops
+        self.assertTrue(v._settle.isActive())
+        stale = v.grab().toImage()  # drawn from the old copy meanwhile
+        self.assertFalse(stale.isNull())
+        self.assertEqual(v._cache[0][:2], (w, h))
+        v._settle.stop()
+        v.grab()
+        self.assertEqual(v._cache[0][:2], v.sheet_rect()[1:])
+        # A touchpad's wheel (pixels) moves it; with Ctrl it zooms.
+        x, y = z.x, z.y
+        self.qapp.sendEvent(v, QWheelEvent(QPointF(300, 400), QPointF(300, 400), QPoint(0, -30),
+                                           QPoint(0, -36), Qt.NoButton, Qt.NoModifier,
+                                           Qt.ScrollUpdate, False))
+        self.assertEqual((z.x, z.y, z.scale), (x, y - 30, 2 * fit))
+        self.qapp.sendEvent(v, QWheelEvent(QPointF(300, 400), QPointF(300, 400), QPoint(0, 30),
+                                           QPoint(0, -360), Qt.NoButton, Qt.ControlModifier,
+                                           Qt.ScrollUpdate, False))
+        self.assertAlmostEqual(z.scale, fit)
+        # Some touchpads only supply pixel deltas.
+        self.qapp.sendEvent(v, QWheelEvent(QPointF(300, 400), QPointF(300, 400), QPoint(0, 40),
+                                           QPoint(), Qt.NoButton, Qt.ControlModifier,
+                                           Qt.ScrollUpdate, False))
+        self.assertGreater(z.scale, fit)
+        v.fit()
+        # A touchpad's pinch zooms about the fingers.
+        point = z.to_content(250, 300)
+        pinch = QNativeGestureEvent(Qt.NativeGestureType.ZoomNativeGesture,
+                                    QPointingDevice.primaryPointingDevice(), 2,
+                                    QPointF(250, 300), QPointF(250, 300), QPointF(250, 300),
+                                    0.5, QPointF())
+        self.qapp.sendEvent(v, pinch)
+        self.assertAlmostEqual(z.scale, 1.5 * fit)
+        self.assertStays(z, point, (250, 300))
+        # Dragging moves it (a closed hand meanwhile).
+        x, y = z.x, z.y
+        _print_mouse(self.qapp, v, "press", (300, 400))
+        self.assertEqual(v.cursor().shape(), Qt.ClosedHandCursor)
+        _print_mouse(self.qapp, v, "move", (290, 380))
+        _print_mouse(self.qapp, v, "release", (290, 380))
+        self.assertEqual((z.x, z.y), (x - 10, y - 20))
+        self.assertEqual(v.cursor().shape(), Qt.OpenHandCursor)
+        # A double-click goes back to fit, another zooms in 2.5x there.
+        _print_mouse(self.qapp, v, "double", (200, 300))
+        self.assertTrue(z.at_fit())
+        point = z.to_content(200, 300)
+        _print_mouse(self.qapp, v, "double", (200, 300))
+        self.assertAlmostEqual(z.scale, 2.5 * fit)
+        self.assertStays(z, point, (200, 300))
+        # Zoomed in further than the picture's pixels: still drawn.
+        v.zoom_by(100)
+        self.assertEqual(z.scale, 2.0)
+        self.assertFalse(v.can_zoom_in())
+        shot = v.grab().toImage()
+        self.assertFalse(shot.isNull())
+        # resized at fit: fit again
+        v.fit()
+        v.resize(600, 500)
+        self.qapp.processEvents()
+        self.assertAlmostEqual(z.scale, min(584 / 2480, 484 / 3507))
+
+    def test_polish(self):
+        msgfmt = shutil.which("msgfmt")
+        if not msgfmt:
+            self.skipTest("msgfmt not installed")
+        import gettext
+        with tempfile.TemporaryDirectory() as tmp:
+            mo = os.path.join(tmp, "pl.mo")
+            subprocess.run([msgfmt, "--check", "-o", mo,
+                            os.path.join(ROOT, "gui", "po", "pl.po")], check=True)
+            with open(mo, "rb") as f:
+                pl = gettext.GNUTranslations(f)
+        self.assertEqual(pl.gettext("Page %(page)d (%(position)d of %(count)d to print)")
+                         % {"page": 3, "position": 1, "count": 2},
+                         "Strona 3 (1. z 2 do wydrukowania)")
+        self.assertEqual(pl.gettext("Page %(page)d of %(pages)d") % {"page": 2, "pages": 4},
+                         "Strona 2 z 4")
+        self.assertEqual(pl.gettext("Photo %(photo)d of %(photos)d") % {"photo": 1, "photos": 3},
+                         "Zdjęcie 1 z 3")
+        self.assertEqual(pl.gettext("Preview: %s") % "a.pdf", "Podgląd: a.pdf")
+        self.assertEqual(pl.gettext("Click the preview to see it larger"),
+                         "Kliknij podgląd, aby go powiększyć")
+        self.assertEqual(pl.gettext("Drawing the page…"), "Rysowanie strony…")
 
 
 @unittest.skipUnless(os.path.exists(FAKE_TOOL), "make fake first")

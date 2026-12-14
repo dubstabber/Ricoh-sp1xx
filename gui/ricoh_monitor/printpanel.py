@@ -5,7 +5,8 @@ The pages are rendered here at print resolution and encoded by
 ricoh-sp1xx-encode (printdoc, printjob); the finished stream goes to the
 selected printer's CUPS queue as a raw job. Opening, the preview (with the
 bold copy of a PDF) and printing run on worker threads; a result that a
-newer change overtook is dropped (generation counters)."""
+newer change overtook is dropped (generation counters). A click on the
+preview shows the pages larger (previewwindow), drawn on workers too."""
 import os
 import time
 import urllib.parse
@@ -15,15 +16,16 @@ import shiboken6
 from PySide6.QtCore import (QCoreApplication, QEvent, QObject, QSize,
                             QStandardPaths, Qt, QThreadPool, QTimer, QUrl,
                             Signal)
-from PySide6.QtGui import QColor, QImageReader, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
+from PySide6.QtGui import (QColor, QImage, QImageReader, QPainter, QPalette,
+                           QPixmap)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QFileDialog, QFormLayout,
                                QFrame, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from . import printdoc, printjob
+from . import printdoc, printjob, previewwindow
 from .i18n import _, pgettext
 from .printdoc import TextFont
 from .printlayout import Orientation, Paper
@@ -170,23 +172,74 @@ def local_file(url):
 
 class SheetPreview(QWidget):
     """The first page to print on its sheet, scaled to fit (never larger
-    than the image), with a thin grey frame as on Android."""
+    than the image), with a thin grey frame as on Android. While it shows
+    a page, a click on it (or Enter, Space) emits `activated`."""
+
+    activated = Signal()
 
     def __init__(self):
         super().__init__()
         self.img = None
         self.placeholder = ""
         self._cache = None
+        self._press = None  # where the left button went down on it
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMinimumSize(180, 240)
         self.setAccessibleName(_("Preview of the first page to print"))
+        self.setFocusPolicy(Qt.NoFocus)
 
     def sizeHint(self):  # noqa: N802 - Qt naming
         return QSize(340, 480)
 
     def set_image(self, img):
         self.img = img if img is not None and not img.isNull() else None
+        self._press = None
         self._cache = None
+        shown = self.img is not None
+        self.setFocusPolicy(Qt.StrongFocus if shown else Qt.NoFocus)
+        if shown:
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        hint = _("Click the preview to see it larger") if shown else ""
+        self.setToolTip(hint)
+        self.setAccessibleDescription(hint)
+        self.update()
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() == Qt.LeftButton and self.img is not None:
+            self._press = event.position()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        press, self._press = self._press, None
+        pos = event.position()
+        if event.button() == Qt.LeftButton and press is not None and \
+                self.img is not None and \
+                self.rect().contains(pos.toPoint()) and \
+                (pos - press).manhattanLength() < \
+                QApplication.startDragDistance():
+            event.accept()
+            self.activated.emit()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if self.img is not None and not event.isAutoRepeat() and \
+                event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            event.accept()
+            self.activated.emit()
+        else:
+            super().keyPressEvent(event)
+
+    def focusInEvent(self, event):  # noqa: N802
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):  # noqa: N802
+        super().focusOutEvent(event)
         self.update()
 
     def set_placeholder(self, text):
@@ -220,7 +273,8 @@ class SheetPreview(QWidget):
             self._cache = (key, pm)
         x = (self.width() - size.width()) // 2
         p.drawPixmap(x, 1, self._cache[1])
-        p.setPen(QColor(0x9e, 0x9e, 0x9e))
+        p.setPen(self.palette().color(QPalette.Highlight) if self.hasFocus()
+                 else QColor(0x9e, 0x9e, 0x9e))
         p.drawRect(x - 1, 0, size.width() + 1, size.height() + 1)
         p.end()
 
@@ -324,6 +378,7 @@ class PrintPanel(QWidget):
         self.prepare_gen = 0     # bumped by every change: older results go
         self.quiet = False       # the panel itself is setting controls
         self.password_dialog = None
+        self.viewer = None       # the preview window (PreviewWindow) or None
         self.printer = None      # the window's selected entry
         self.queue = None        # its CUPS queue (cupsq.Queue) or None
         self.cups_problem = None  # why no CUPS queue can be known (or None)
@@ -462,6 +517,7 @@ class PrintPanel(QWidget):
         self.preview = SheetPreview()
         self.preview.set_placeholder(_(
             "Drop a PDF, photos or a text file here."))
+        self.preview.activated.connect(self.show_larger)
         right.addWidget(self.preview, 1)
         self.preview_text = QLabel("")
         self.preview_text.setWordWrap(True)
@@ -618,6 +674,7 @@ class PrintPanel(QWidget):
         self.prepare_timer.stop()
         self.slow_timer.stop()
         self._close_password_dialog()
+        self._close_viewer()  # its draw stops
         job = self.job
         if job is not None and job.job_id is None and \
                 getattr(job, "ui_phase", None) != "send":
@@ -761,6 +818,7 @@ class PrintPanel(QWidget):
     def _set_doc(self, doc):
         old, self.doc = self.doc, doc
         if old is not None and old is not doc:
+            self._close_viewer()  # it shows the old one
             if self._uses.get(id(old)):
                 self._retired[id(old)] = old  # closed when its workers end
                 cancel = getattr(old, "cancel", None)
@@ -914,7 +972,9 @@ class PrintPanel(QWidget):
 
     def prepare(self, delay_ms=0):
         """Works out the pages and the preview again after `delay_ms`
-        (typing); results on their way are now stale."""
+        (typing); results on their way are now stale, and so is the
+        preview window."""
+        self._close_viewer()
         self.prepare_gen += 1
         self.prepare_timer.stop()
         self.slow_timer.stop()
@@ -974,9 +1034,82 @@ class PrintPanel(QWidget):
         self.format_form.setRowVisible(self.range_error, bool(error))
         self.doc_text.setText(printjob.summary_text(d, p))
         if p.preview is not None and p.order is not None:
-            self._show_preview(p.preview, printjob.preview_label(p))
+            self._show_preview(p.preview, printjob.preview_label(p) + "\n" +
+                               _("Click the preview to see it larger"))
         else:
             self._show_preview(None, "")
+
+    # ------------------------------------------------------ the preview window
+
+    def _previewed(self):
+        """The preview shown is the one of the settings shown (not one that
+        a change made stale): it may be shown larger."""
+        return (self._ready() and self.prepared[1].preview is not None and
+                self.preview.img is not None and
+                self.password_dialog is None and not self.quitting)
+
+    def show_larger(self):
+        """Opens the preview window on the pages to print (a click on the
+        preview), with the document and settings of the preview. It may
+        open while a job prints: it does not change the job."""
+        if self.viewer is not None or not self._previewed():
+            return
+        d, p = self.doc, self.prepared[1]
+        paper = PAPERS[self.paper_box.currentIndex()]
+        styles = self.styles()
+        level = self.scan_text.currentIndex()
+        order = p.order
+
+        def label(i):
+            return printjob.page_title(d.kind, p.count, order, i) if p.count > 1 else ""
+
+        def draw(i, stop, done):  # the window's, on the GUI thread
+            self._use(d)
+
+            def work():
+                if stop():
+                    return None, ""
+                try:
+                    img, note = printjob.make_large(d, paper, styles,
+                                                    order[i], level, stop)
+                    if img is not None and not img.isNull():
+                        img = img.convertToFormat(QImage.Format_RGB32)
+                except printdoc.Cancelled:
+                    return None, ""
+                except MemoryError:
+                    img = None
+                except Exception as e:  # noqa: BLE001 - shown in the window
+                    return None, _("Cannot draw this page: %s") % (
+                        str(e) or type(e).__name__)
+                if img is None or img.isNull():
+                    return None, _("This page cannot be shown larger: not "
+                                   "enough memory.")
+                return img, note
+
+            def finished(result):
+                self._release(d)
+                done(*result)
+            _submit(work, finished, lambda m: finished(
+                (None, _("Cannot draw this page: %s") % m)))
+        win = previewwindow.PreviewWindow(
+            self, d.name, len(order), label, printjob.large_size(paper), draw,
+            p.preview, self.prefs)
+        win.setWindowModality(Qt.WindowModal)
+        win.finished.connect(lambda _r: self._viewer_closed(win))
+        self.viewer = win
+        win.show()
+
+    def _viewer_closed(self, win):
+        if self.viewer is win:
+            self.viewer = None
+        win.deleteLater()
+
+    def _close_viewer(self):
+        """Closes the preview window, which stops its draw: the document or
+        the settings change, or the app quits."""
+        win, self.viewer = self.viewer, None
+        if win is not None and shiboken6.isValid(win):
+            win.reject()
 
     # ------------------------------------------------------------- printing
 

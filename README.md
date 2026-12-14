@@ -287,6 +287,14 @@ text that is part of a scan or drawn as shapes cannot be made bold (the
 note then points to Scanned text). Password-protected PDFs ask for their
 password, which is kept only while the document is open.
 
+**Click the preview** to inspect the sheet in a larger window. Zoom with
+the mouse wheel, a pinch or the **−** and **+** buttons. Drag to move
+around. Double-click to zoom in at the pointer or return to the whole
+sheet. Use the arrows above the sheet or **Page Up** and **Page Down** to
+review the selected pages in print order at the same zoom. **0** fits the
+page to the window and **Esc** returns to the Print tab. An unlocked PDF
+stays open throughout.
+
 A print server's printer (added with *Print server…*) prints the same
 way: the job goes into the local queue made for it, and the `ricohnet`
 backend sends the finished stream to the server. The tab asks the server
@@ -468,7 +476,12 @@ commands, opened through Android's USB permission system with libusb.
   is made the way the page prints, so it shows the result ("Preview
   without Scanned text" when that cannot be done). Each format has its own
   settings, remembered per format, and a preview of the first page to
-  print:
+  print.
+  * **Tap the preview** to see it full screen. Pinch or use **−** and
+    **+** to zoom, then drag to move around. Double-tap a detail to zoom
+    in or double-tap again to fit the sheet. The arrows step through the
+    selected pages in print order. **Close** or **Back** returns to the
+    same document and settings, including an already unlocked PDF.
   * PDF: pages (e.g. `1-3, 5, 8-`), scale (Auto: 100 % when the page is the
     paper's size, else fitted; Fit to printable area; Actual size),
     orientation (Auto turns landscape pages; Portrait; Landscape), last page
